@@ -82,3 +82,5 @@ export const ALLOWED_MUTATIONS = [
   'submitProgramAssessmentSuggestions',
   'failProgramAssessmentCopilotRun',
 ];
+
+export const WRITE_POLICY_EXEMPT = ['createTicket'];

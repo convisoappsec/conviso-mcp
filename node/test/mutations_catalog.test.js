@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getCatalog, isKnownMutation } from '../src/conviso_mcp/mutations.js';
-import { ALLOWED_MUTATIONS } from '../src/conviso_mcp/operation_allowlist.js';
+import { ALLOWED_MUTATIONS, WRITE_POLICY_EXEMPT } from '../src/conviso_mcp/operation_allowlist.js';
 
 test('catalog is restricted to exactly the allowlist', () => {
   const c = getCatalog();
@@ -47,4 +47,20 @@ test('bulk delete mutations are flagged destructive', () => {
 test('isKnownMutation enforces the whitelist', () => {
   assert.equal(isKnownMutation('createProject'), true);
   assert.equal(isKnownMutation('totallyFakeMutation'), false);
+});
+
+test('the copilot callbacks stay behind the MCP write policy', () => {
+  for (const name of ['submitProgramAssessmentSuggestions', 'failProgramAssessmentCopilotRun']) {
+    assert.equal(WRITE_POLICY_EXEMPT.includes(name), false, `${name} must not skip the write policy`);
+  }
+});
+
+test('failing a copilot run is catalogued as destructive', () => {
+  const run = getCatalog().mutations.find((m) => m.name === 'failProgramAssessmentCopilotRun');
+  assert.equal(run.destructive, true);
+});
+
+test('a copilot suggestion carries its value as the SAMM answer enum', () => {
+  const field = getCatalog().inputs.AnswerSuggestionInput.find((f) => f.name === 'suggestedValue');
+  assert.equal(field.type, 'SammAnswerValueEnum!');
 });

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-09-17T15:48:45.819Z",
+  "generatedAt": "2026-11-25T14:07:22.234Z",
   "schemaSource": "sdl.gql",
   "mutationCount": 39,
   "mutations": [
@@ -345,7 +345,7 @@
       "inputType": "FailProgramAssessmentCopilotRunInput",
       "payloadType": "FailProgramAssessmentCopilotRunPayload",
       "payloadSelection": "clientMutationId copilotRun { __typename id } errors",
-      "destructive": false,
+      "destructive": true,
       "category": "program"
     },
     {
@@ -747,7 +747,7 @@
         "name": "evidenceBlobSignedIds",
         "type": "[String!]",
         "required": false,
-        "description": "Blob signed_ids previously uploaded via\ngenerateEntityFileUploadUrl(entityType: ISSUE). Files are attached to the\nIssueStatusHistory created by this mutation."
+        "description": "Blob signed_ids previously uploaded via\ngenerateEntityFileUploadUrl(entityType: ISSUE). Files are attached to the\nstatus change event recorded by this mutation and read back through the\nissue's statusHistory.evidences."
       },
       {
         "name": "externalAuthorIdentifier",
@@ -931,7 +931,7 @@
       },
       {
         "name": "teamIds",
-        "type": "[String!]",
+        "type": "[ID!]",
         "required": false
       },
       {
@@ -946,7 +946,7 @@
       },
       {
         "name": "userIds",
-        "type": "[String!]",
+        "type": "[ID!]",
         "required": false,
         "description": "Users assigned to the asset"
       }
@@ -1014,8 +1014,9 @@
       },
       {
         "name": "impactLevel",
-        "type": "ImpactLevelCategory!",
-        "required": true
+        "type": "ImpactLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "patterns",
@@ -1030,8 +1031,9 @@
       },
       {
         "name": "probabilityLevel",
-        "type": "ProbabilityLevelCategory!",
-        "required": true
+        "type": "ProbabilityLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "projectId",
@@ -1130,7 +1132,8 @@
       {
         "name": "assigneeEmail",
         "type": "String",
-        "required": false
+        "required": false,
+        "description": "Who each run's project is assigned to: someone of the company the caller can\nlist, never a service account, with a profile of their own there or on a team\nwith a profile and an access to the whole company"
       },
       {
         "name": "authDetails",
@@ -1208,6 +1211,12 @@
         "required": true
       },
       {
+        "name": "leadAnalystEmail",
+        "type": "String",
+        "required": false,
+        "description": "Required when pentest_type is assisted: the analyst who owns the war room"
+      },
+      {
         "name": "minute",
         "type": "Int",
         "required": false
@@ -1218,10 +1227,22 @@
         "required": false
       },
       {
+        "name": "participantEmails",
+        "type": "[String!]",
+        "required": false,
+        "description": "Analysts allowed to join the war rooms of an assisted pentest"
+      },
+      {
         "name": "pentestType",
         "type": "String!",
         "required": true,
-        "description": "recurring or pontual"
+        "description": "pontual, recurring or assisted"
+      },
+      {
+        "name": "pingPreferences",
+        "type": "JSON",
+        "required": false,
+        "description": "Assisted only: which events notify the analyst, keyed by PentestSessionPingEnum values"
       },
       {
         "name": "rateLimit",
@@ -1326,7 +1347,7 @@
         "name": "accessPortalUserEmails",
         "type": "[String!]",
         "required": false,
-        "description": "List of portal user emails that have access to the project."
+        "description": "List of portal user emails that have access to the project. Each must be\nsomeone of its company the caller can list, as with the assignee emails, and\nnever a service account: any other email is refused. Someone with no profile\nof their own in the company is refused (DIRECT_ACCESS_WITHOUT_PROFILE): only\nthat profile judges a direct access."
       },
       {
         "name": "artifactId",
@@ -1579,8 +1600,9 @@
       },
       {
         "name": "impactLevel",
-        "type": "ImpactLevelCategory!",
-        "required": true
+        "type": "ImpactLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "patterns",
@@ -1590,8 +1612,9 @@
       },
       {
         "name": "probabilityLevel",
-        "type": "ProbabilityLevelCategory!",
-        "required": true
+        "type": "ProbabilityLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "projectId",
@@ -1760,6 +1783,12 @@
         "required": false
       },
       {
+        "name": "serviceRequest",
+        "type": "TicketServiceRequestInput",
+        "required": false,
+        "description": "Required when type is SERVICE_REQUEST, refused for every other type"
+      },
+      {
         "name": "title",
         "type": "String!",
         "required": true
@@ -1823,8 +1852,9 @@
       },
       {
         "name": "impactLevel",
-        "type": "ImpactLevelCategory!",
-        "required": true
+        "type": "ImpactLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "method",
@@ -1849,8 +1879,9 @@
       },
       {
         "name": "probabilityLevel",
-        "type": "ProbabilityLevelCategory!",
-        "required": true
+        "type": "ProbabilityLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "projectId",
@@ -2038,23 +2069,8 @@
         "required": false
       },
       {
-        "name": "inputTokens",
-        "type": "Int",
-        "required": false
-      },
-      {
-        "name": "latencyMs",
-        "type": "Int",
-        "required": false
-      },
-      {
         "name": "modelIdentifier",
         "type": "String",
-        "required": false
-      },
-      {
-        "name": "outputTokens",
-        "type": "Int",
         "required": false
       },
       {
@@ -2247,7 +2263,7 @@
       },
       {
         "name": "teamIds",
-        "type": "[String!]",
+        "type": "[ID!]",
         "required": false,
         "description": "Teams associated with the asset"
       },
@@ -2271,7 +2287,7 @@
       },
       {
         "name": "userIds",
-        "type": "[String!]",
+        "type": "[ID!]",
         "required": false,
         "description": "Users assigned to the asset"
       }
@@ -2362,8 +2378,9 @@
       },
       {
         "name": "impactLevel",
-        "type": "ImpactLevelCategory!",
-        "required": true
+        "type": "ImpactLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "patterns",
@@ -2378,8 +2395,9 @@
       },
       {
         "name": "probabilityLevel",
-        "type": "ProbabilityLevelCategory!",
-        "required": true
+        "type": "ProbabilityLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "projectId",
@@ -2436,7 +2454,8 @@
       {
         "name": "assigneeEmail",
         "type": "String",
-        "required": false
+        "required": false,
+        "description": "Who each run's project is assigned to, judged as on create only when it changes. Empty or null takes the assignee off"
       },
       {
         "name": "authDetails",
@@ -2514,6 +2533,11 @@
         "required": false
       },
       {
+        "name": "leadAnalystEmail",
+        "type": "String",
+        "required": false
+      },
+      {
         "name": "minute",
         "type": "Int",
         "required": false
@@ -2524,8 +2548,18 @@
         "required": false
       },
       {
+        "name": "participantEmails",
+        "type": "[String!]",
+        "required": false
+      },
+      {
         "name": "pentestType",
         "type": "String",
+        "required": false
+      },
+      {
+        "name": "pingPreferences",
+        "type": "JSON",
         "required": false
       },
       {
@@ -2598,7 +2632,8 @@
       {
         "name": "accessPortalUserEmails",
         "type": "[String!]",
-        "required": false
+        "required": false,
+        "description": "The people with a direct access to the project. Someone who already holds it\nis kept by their email. An email the edit adds must be someone of the\nproject's company the caller can list, as with the assignee emails, and never\na service account: any other is refused. Someone the edit adds with no profile\nof their own in the company is refused (DIRECT_ACCESS_WITHOUT_PROFILE): only\nthat profile judges a direct access."
       },
       {
         "name": "activeCustomExecutiveSummary",
@@ -2687,6 +2722,12 @@
         "name": "goal",
         "type": "String",
         "required": false
+      },
+      {
+        "name": "grantAccessToUncoveredAssignees",
+        "type": "Boolean",
+        "required": false,
+        "description": "Give access to the project's uncoveredAssignees that are grantable. Without\nit, an edit grants access only to the users it adds."
       },
       {
         "name": "id",
@@ -2883,8 +2924,9 @@
       },
       {
         "name": "impactLevel",
-        "type": "ImpactLevelCategory!",
-        "required": true
+        "type": "ImpactLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "patterns",
@@ -2894,8 +2936,9 @@
       },
       {
         "name": "probabilityLevel",
-        "type": "ProbabilityLevelCategory!",
-        "required": true
+        "type": "ProbabilityLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "projectId",
@@ -3038,8 +3081,9 @@
       },
       {
         "name": "impactLevel",
-        "type": "ImpactLevelCategory!",
-        "required": true
+        "type": "ImpactLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "method",
@@ -3064,8 +3108,9 @@
       },
       {
         "name": "probabilityLevel",
-        "type": "ProbabilityLevelCategory!",
-        "required": true
+        "type": "ProbabilityLevelCategory",
+        "required": false,
+        "description": "Required unless the vulnerability has a CVSS score (a valid cvssMetric in this\nrequest, or one already stored). On update, an omitted or null level keeps its stored value."
       },
       {
         "name": "projectId",
@@ -3257,6 +3302,37 @@
         "required": false
       }
     ],
+    "TicketServiceRequestInput": [
+      {
+        "name": "ipCount",
+        "type": "Int",
+        "required": false,
+        "description": "SCAN_ASV only"
+      },
+      {
+        "name": "observation",
+        "type": "String",
+        "required": false,
+        "description": "SCAN_ASV and WAF"
+      },
+      {
+        "name": "operation",
+        "type": "TicketServiceOperationEnum!",
+        "required": true
+      },
+      {
+        "name": "targets",
+        "type": "[String!]",
+        "required": false,
+        "description": "SCAN_ASV only"
+      },
+      {
+        "name": "urls",
+        "type": "[String!]",
+        "required": false,
+        "description": "WAF only"
+      }
+    ],
     "AnswerSuggestionInput": [
       {
         "name": "confidence",
@@ -3282,9 +3358,9 @@
       },
       {
         "name": "suggestedValue",
-        "type": "String!",
+        "type": "SammAnswerValueEnum!",
         "required": true,
-        "description": "0, 0,25, 0,50 or 1"
+        "description": "How fully the practice is performed"
       }
     ]
   },
@@ -3444,6 +3520,12 @@
       "Requirements",
       "Tests"
     ],
+    "SammAnswerValueEnum": [
+      "FULL",
+      "HALF",
+      "NONE",
+      "QUARTER"
+    ],
     "SchemeCategory": [
       "HTTP",
       "HTTPS",
@@ -3474,12 +3556,20 @@
     "TicketPriorityEnum": [
       "P1",
       "P2",
-      "P3"
+      "P3",
+      "P4"
+    ],
+    "TicketServiceOperationEnum": [
+      "CMA",
+      "CONVISO_TRUST",
+      "SCAN_ASV",
+      "WAF"
     ],
     "TicketTypeEnum": [
       "BUG",
       "FEATURE_REQUEST",
       "PROJECT_REQUEST",
+      "SERVICE_REQUEST",
       "SUPPORT_REQUEST"
     ]
   }

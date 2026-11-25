@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 import { GraphQLClient } from './graphql_client.js';
 import { listMutations, describeMutation } from './mutations.js';
+import { WRITE_POLICY_EXEMPT } from './operation_allowlist.js';
 import pkg from '../../package.json' with { type: 'json' };
 
 console.error('[+] Starting Conviso MCP Server (MCP SDK)');
@@ -555,7 +556,7 @@ function buildServer() {
     }),
     write: true,
     destructive: true,
-    policy: ({ name }) => name !== 'createTicket',
+    policy: ({ name }) => !WRITE_POLICY_EXEMPT.includes(name),
   }, ({ name, variables = {}, return_fields = null }) =>
     gql.executeMutation(name, variables, return_fields));
 
