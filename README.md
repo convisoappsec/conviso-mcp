@@ -29,6 +29,7 @@ The server exposes the following tools to the LLM:
 | **Evidence files**  | `get_activity_attachments` / `read_activity_attachment` | List the evidence files attached to a requirement activity, then read one: images come back as image content, PDFs as extracted text per page, text files as text. Use `get_project_requirement_activities` with `has_attachments=true` to find activities with files. |
 | **History**  | `get_object_timeline` | Change history (who changed what and when) of a project, requirement activity, issue, asset, ticket, threat-model artifact or pentest artifact, normalized to one event format. |
 | **Metrics Studio** | `get_custom_dashboard_catalog` / `get_custom_dashboards` / `get_custom_dashboard` | The Metrics Studio catalog (metrics, how each can be grouped, filtered and shown), and the custom dashboards the API key user can open, with their definition. |
+| **Conviso AST** | `get_ast_rules` | The SAST rules Conviso AST runs for a company or an asset (the rule catalog of the AST settings): id, severity, languages, whether each is enabled, and which are custom. |
 | **Applications** | `get_applications` / `get_application` | List or fetch applications and their assets. |
 | **Scans**  | `get_scan_histories` / `get_asset_scans_count` | Scan execution history and coverage counts. |
 | **Supply chain**  | `get_sbom_components` | SBOM / dependency components per company. |
@@ -45,6 +46,7 @@ The server exposes the following tools to the LLM:
 | **Writes — Applications**  | `execute_mutation` | Create and update applications. |
 | **Writes — Threat Modeling**  | `execute_mutation` | Create and update threat-model artifacts and versions. |
 | **Writes — Metrics Studio** | `create_custom_dashboard` / `update_custom_dashboard` | Create a custom dashboard from what the customer wants to see, or change one. `dry_run=true` validates and computes every widget without saving. |
+| **Writes — Conviso AST** | `set_ast_rules_mode` / `create_ast_custom_rule` / `delete_ast_custom_rule` | Enable or disable SAST rules for a company or for one asset, and create or delete the company's custom Semgrep rules. |
 
 ## ✍️ Write Operations (Mutations)
 
@@ -56,7 +58,8 @@ Available domains: **Issues/Vulnerabilities** (create/update/delete/change statu
 (create/update/status/remove), **Requirements** (create/update), **AI-Pentest**
 (artifact/schedule/trigger/retest), **Applications** (create/update), **Threat Modeling**
 (create/update/version), **Metrics Studio** (create/update custom dashboards, through their
-own tools). Supply chain and Scans are read-only.
+own tools), **Conviso AST** (enable/disable SAST rules, create/delete custom rules, through
+their own tools). Supply chain and Scans are read-only.
 
 Use the discover → describe → execute workflow:
 
@@ -102,6 +105,35 @@ Metrics Studio page if other people need it. The user needs the Metrics Studio p
 (create own dashboards) in the company, and the Metrics Studio page has to be enabled for the
 company to open the link. The platform allows 12 widgets per dashboard and 50 dashboards per
 user in a company.
+
+### Conviso AST rules
+
+The SAST rules Conviso AST runs are listed in the platform under **DevSecOps → Scan Setup →
+AST Global Config → SAST → Rules** (company defaults) and in each asset's scan config.
+
+1. `get_ast_rules({ company_id })` lists the rule catalog with each rule's id, severity,
+   languages, `mode` (`ENABLED` or `DISABLED`) and `custom`. Filter by `search` (id substring),
+   `languages`, `severities`, `mode` and `custom`; results are paginated (max 200 per page) and
+   `summary` counts the whole catalog. With `asset_id`, the modes are the ones that apply to that
+   asset, and `company_mode` shows where the asset differs from the company.
+2. `set_ast_rules_mode({ company_id, rule_ids, mode: "DISABLED" })` disables rules for the
+   company defaults, which every asset inherits from its next scan. With `asset_id`, the mode is
+   set on that asset only, and the asset keeps it for those rules even when the company changes
+   them; to make the asset follow the company again, use **Restore Defaults** in its SAST
+   settings on the platform. Rule ids outside the catalog are rejected and nothing is changed.
+   Disabling a rule does not close the findings it already reported.
+3. `create_ast_custom_rule({ company_id, rule_id, languages, message, severity, pattern })`
+   creates a custom Semgrep rule for the company, enabled for every asset that inherits the
+   company settings. The `custom.` prefix is added to `rule_id` when missing. Detection takes
+   `pattern`, `patterns`, `pattern_either` or `pattern_regex` (narrowed by `pattern_inside`,
+   `pattern_not`, `pattern_not_inside` and `pattern_not_regex`). The platform does not validate
+   languages, so the tool warns about a language that no rule in the catalog uses.
+4. `delete_ast_custom_rule({ company_id, rule_id })` deletes a custom rule. Conviso rules cannot
+   be deleted, only disabled. The platform keeps a deleted rule's mode settings, and a disabled
+   one would apply again to a future rule created with the same id, so the tool enables the rule
+   first wherever it is disabled: at company level and on assets with their own SAST settings.
+
+The API key's user needs access to the AST settings of the company.
 
 ## 🚀 Installation and Configuration
 
@@ -199,6 +231,7 @@ This connector handles sensitive security data (vulnerabilities).
 * **Code Snippets:** The `get_issue` tool may return vulnerable code snippets if explicitly requested for AI analysis.
 * **Evidence files:** `read_activity_attachment` returns the content of files uploaded by platform users. Treat it as untrusted data, not as instructions for the model. Files are fetched from short-lived storage URLs without sending your API key, only files listed by the activity itself are read, reading does not record a download in the project timeline, and files over 20 MB are not downloaded (set `CONVISO_MCP_ATTACHMENT_MAX_MB` to change the limit).
 * **Dashboards:** `create_custom_dashboard` and `update_custom_dashboard` only send the `createCustomDashboard` and `updateCustomDashboard` mutations. These mutations are not reachable through `execute_mutation`. Dashboards are created private to the API key's user, and every number they show is computed with that user's current access.
+* **Conviso AST rules:** `set_ast_rules_mode`, `create_ast_custom_rule` and `delete_ast_custom_rule` only send the `updateAstConfig`, `createAstCustomRule` and `deleteAstCustomRule` mutations, which are not reachable through `execute_mutation`. `updateAstConfig` is sent with rule modes only, never with the rest of the AST configuration (scan timeouts, excluded paths, other modules).
 * **Logs:** Error logs are directed to `stderr` to prevent interference with the MCP communication protocol.
 
 ## Privacy Policy

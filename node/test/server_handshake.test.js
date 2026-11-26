@@ -53,8 +53,8 @@ test('server boots on stdio and lists all tools', async () => {
   const tools = await handshake();
   const names = tools.map((t) => t.name);
 
-  assert.equal(names.length, 53, `expected 53 tools, got ${names.length}: ${names.join(',')}`);
-  for (const required of ['get_companies', 'get_company_id_from_object', 'get_issues', 'list_mutations', 'describe_mutation', 'execute_mutation', 'run_dast', 'get_tickets', 'get_project_types', 'get_project_requirement_activities', 'get_activity_attachments', 'read_activity_attachment', 'get_object_timeline', 'get_custom_dashboard_catalog', 'get_custom_dashboards', 'get_custom_dashboard', 'create_custom_dashboard', 'update_custom_dashboard', 'get_users']) {
+  assert.equal(names.length, 57, `expected 57 tools, got ${names.length}: ${names.join(',')}`);
+  for (const required of ['get_companies', 'get_company_id_from_object', 'get_issues', 'list_mutations', 'describe_mutation', 'execute_mutation', 'run_dast', 'get_tickets', 'get_project_types', 'get_project_requirement_activities', 'get_activity_attachments', 'read_activity_attachment', 'get_object_timeline', 'get_custom_dashboard_catalog', 'get_custom_dashboards', 'get_custom_dashboard', 'create_custom_dashboard', 'update_custom_dashboard', 'get_users', 'get_ast_rules', 'set_ast_rules_mode', 'create_ast_custom_rule', 'delete_ast_custom_rule']) {
     assert.ok(names.includes(required), `missing tool ${required}`);
   }
   // Consolidated away in v0.6.0 — must not resurface.
@@ -121,6 +121,26 @@ test('server boots on stdio and lists all tools', async () => {
     assert.ok(users.inputSchema.properties[opt], `get_users missing ${opt}`);
   }
   assert.match(users.description, /requires permission to view users/i);
+  // Conviso AST rules: one read, two writes, and a destructive delete.
+  const rules = tools.find((t) => t.name === 'get_ast_rules');
+  assert.equal(rules.annotations.readOnlyHint, true);
+  assert.deepEqual(rules.inputSchema.required, ['company_id']);
+  assert.deepEqual(rules.inputSchema.properties.mode.enum, ['ENABLED', 'DISABLED']);
+  assert.equal(rules.inputSchema.properties.limit.maximum, 200);
+  const setMode = tools.find((t) => t.name === 'set_ast_rules_mode');
+  assert.equal(setMode.annotations.readOnlyHint, false);
+  assert.equal(setMode.annotations.destructiveHint, false);
+  assert.deepEqual(setMode.inputSchema.required, ['company_id', 'rule_ids', 'mode']);
+  const createRule = tools.find((t) => t.name === 'create_ast_custom_rule');
+  assert.equal(createRule.annotations.readOnlyHint, false);
+  assert.deepEqual(createRule.inputSchema.required, ['company_id', 'rule_id', 'languages', 'message', 'severity']);
+  assert.deepEqual(createRule.inputSchema.properties.severity.enum, ['low', 'medium', 'high', 'critical']);
+  const deleteRule = tools.find((t) => t.name === 'delete_ast_custom_rule');
+  assert.equal(deleteRule.annotations.destructiveHint, true);
+  assert.deepEqual(deleteRule.inputSchema.required, ['company_id', 'rule_id']);
+  // The platform's "report" mode must not leak into the tool vocabulary.
+  for (const t of [rules, setMode, createRule, deleteRule]) assert.ok(!/\breport\b/.test(t.description), `${t.name} mentions mode report`);
+
   // Backend model name must not leak into the tool vocabulary.
   assert.ok(!names.some((n) => /portal/.test(n)), 'no tool should be named after PortalUser');
 });

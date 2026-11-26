@@ -1,0 +1,160 @@
+#!/usr/bin/env node
+/**
+ * Manual smoke test of the Conviso AST rule tools against the real Conviso API.
+ * Not part of `npm test` (it needs a real API key and writes to a real company).
+ *
+ * Usage (from node/):
+ *   CONVISO_API_KEY=... node scripts/smoke_ast_rules.mjs --company 600 [--asset 28946]
+ *
+ * Steps: list -> create a custom rule that matches no real code -> disable it at company level
+ * -> (with --asset) disable it on the asset -> enable at company level and check the asset keeps
+ * its own mode -> delete it (re-enabling it where it is disabled) -> check nothing is left
+ * disabled. With --asset, the asset must not have its own SAST settings yet: the script then
+ * removes the ones it created, so the asset follows the company again.
+ */
+import 'dotenv/config';
+import { GraphQLClient } from '../src/conviso_mcp/graphql_client.js';
+
+const argv = process.argv.slice(2);
+const arg = (name) => {
+  const i = argv.indexOf(name);
+  return i >= 0 ? Number(argv[i + 1]) : null;
+};
+const companyId = arg('--company');
+const assetId = arg('--asset');
+
+if (!process.env.CONVISO_API_KEY || !Number.isInteger(companyId) || (assetId !== null && !Number.isInteger(assetId))) {
+  console.error('Usage: CONVISO_API_KEY=... node scripts/smoke_ast_rules.mjs --company <id> [--asset <id>]');
+  process.exit(1);
+}
+
+const gql = new GraphQLClient('https://app.convisoappsec.com/graphql', process.env.CONVISO_API_KEY);
+const ruleId = `custom.mcp-smoke-${Date.now().toString(36)}`;
+let failures = 0;
+
+async function step(label, fn) {
+  console.log(`\n# ${label}`);
+  try {
+    return await fn();
+  } catch (err) {
+    failures += 1;
+    console.log(`  ✗ ${err.publicMessage || err.message}`);
+    if (err.publicData) console.log(`  ${JSON.stringify(err.publicData)}`);
+    if (err.graphqlErrors) console.log(`  ${JSON.stringify(err.graphqlErrors)}`);
+    return null;
+  }
+}
+
+function expect(label, actual, expected) {
+  const okay = JSON.stringify(actual) === JSON.stringify(expected);
+  if (!okay) failures += 1;
+  console.log(`  ${okay ? '✓' : '✗'} ${label}: ${JSON.stringify(actual)}${okay ? '' : ` (expected ${JSON.stringify(expected)})`}`);
+}
+
+async function modeOf(level) {
+  const r = await gql.get_ast_rules({ company_id: companyId, asset_id: level ?? undefined, search: ruleId, limit: 5 });
+  return r.rules.find((x) => x.id === ruleId)?.mode ?? null;
+}
+
+async function assetOverridesSast() {
+  const data = await gql.execute(`query($companyId: ID!, $assetIds: [ID!]) {
+    scanConfigs(companyId: $companyId, pagination: { page: 1, perPage: 10 }, filters: { scanType: AST, assetIds: $assetIds }) {
+      collection { overriddenModules branch { id } }
+    }
+  }`, { companyId, assetIds: [String(assetId)] });
+  return data.scanConfigs.collection.some((c) => !c.branch && c.overriddenModules.includes('sast'));
+}
+
+const listed = await step(`get_ast_rules(${companyId})`, async () => {
+  const r = await gql.get_ast_rules({ company_id: companyId, limit: 3 });
+  console.log(`  summary ${JSON.stringify(r.summary)}; first: ${r.rules.map((x) => x.id).join(', ')}`);
+  return r;
+});
+if (!listed) process.exit(1);
+
+if (assetId !== null && await assetOverridesSast()) {
+  console.error(`\nAsset ${assetId} already has its own SAST settings; pick an asset that follows the company.`);
+  process.exit(1);
+}
+
+const created = await step(`create_ast_custom_rule(${ruleId})`, async () => {
+  const r = await gql.create_ast_custom_rule({
+    company_id: companyId,
+    rule_id: ruleId.slice('custom.'.length),
+    languages: ['python'],
+    message: 'MCP smoke test rule; safe to delete',
+    severity: 'low',
+    pattern: 'conviso_mcp_smoke_function_that_does_not_exist(...)',
+  });
+  expect('created id', r.rule.id, ruleId);
+  expect('company mode', await modeOf(null), 'ENABLED');
+  return r;
+});
+if (!created) process.exit(1);
+
+await step('unknown rule ids are rejected', async () => {
+  try {
+    await gql.set_ast_rules_mode({ company_id: companyId, rule_ids: [ruleId, `${ruleId}-missing`], mode: 'DISABLED' });
+    expect('rejected', false, true);
+  } catch (err) {
+    expect('status', err.status, 404);
+    expect('unknown ids', err.publicData?.unknown_rule_ids, [`${ruleId}-missing`]);
+    expect('company mode unchanged', await modeOf(null), 'ENABLED');
+  }
+});
+
+await step('set_ast_rules_mode DISABLED (company)', async () => {
+  const r = await gql.set_ast_rules_mode({ company_id: companyId, rule_ids: [ruleId], mode: 'DISABLED' });
+  expect('changed', r.changed, [ruleId]);
+  expect('company mode', await modeOf(null), 'DISABLED');
+  const again = await gql.set_ast_rules_mode({ company_id: companyId, rule_ids: [ruleId], mode: 'DISABLED' });
+  expect('second call unchanged', again.unchanged, [ruleId]);
+});
+
+if (assetId !== null) {
+  await step(`set_ast_rules_mode DISABLED (asset ${assetId}), then ENABLED at company level`, async () => {
+    expect('asset follows company', await modeOf(assetId), 'DISABLED');
+    await gql.set_ast_rules_mode({ company_id: companyId, asset_id: assetId, rule_ids: [ruleId], mode: 'DISABLED' });
+    await gql.set_ast_rules_mode({ company_id: companyId, rule_ids: [ruleId], mode: 'ENABLED' });
+    expect('company mode', await modeOf(null), 'ENABLED');
+    expect('asset keeps its own mode', await modeOf(assetId), 'DISABLED');
+    const r = await gql.get_ast_rules({ company_id: companyId, asset_id: assetId, search: ruleId });
+    expect('company_mode shown on the asset', r.rules[0]?.company_mode, 'ENABLED');
+  });
+}
+
+await step(`delete_ast_custom_rule(${ruleId})`, async () => {
+  const r = await gql.delete_ast_custom_rule({ company_id: companyId, rule_id: ruleId });
+  console.log(`  ${JSON.stringify(r)}`);
+  expect('deleted', r.deleted, true);
+  if (assetId !== null) {
+    expect('re-enabled on the asset', (r.reenabled_before_delete || []).some((x) => x.asset_id === assetId), true);
+  }
+  const left = await gql.get_ast_rules({ company_id: companyId, search: ruleId });
+  expect('gone from the catalog', left.metadata.totalCount, 0);
+});
+
+await step('no disabled entry is left behind', async () => {
+  const levels = assetId === null ? [null] : [null, assetId];
+  for (const level of levels) {
+    const data = await gql.execute(`query($companyId: ID!, $assetId: ID) {
+      astConfig(companyId: $companyId, assetId: $assetId, includeCustomRules: true) { config }
+    }`, { companyId, assetId: level });
+    const config = typeof data.astConfig.config === 'string' ? JSON.parse(data.astConfig.config) : data.astConfig.config;
+    const entry = (config?.sast?.policy?.rules || []).find((x) => x.id === ruleId);
+    // Entries in report mode left by a deleted rule do not show up; a disabled one would.
+    expect(`${level === null ? 'company' : `asset ${level}`} entry`, entry?.mode ?? null, null);
+  }
+});
+
+if (assetId !== null) {
+  await step(`restore asset ${assetId} to the company SAST settings`, async () => {
+    const data = await gql.execute(`mutation($input: DeleteAstConfigInput!) { deleteAstConfig(input: $input) { errors } }`,
+      { input: { companyId: String(companyId), assetId: String(assetId), section: 'sast' } });
+    expect('errors', data.deleteAstConfig.errors, []);
+    expect('asset overrides SAST', await assetOverridesSast(), false);
+  });
+}
+
+console.log(failures ? `\n${failures} failure(s)` : '\nAll steps passed');
+process.exit(failures ? 1 : 0);

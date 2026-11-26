@@ -12,6 +12,9 @@ import { listMutations, describeMutation, buildMutationQuery } from './mutations
 import { executeMutationNeedsPolicy } from './operation_allowlist.js';
 import { TIMELINE_OBJECT_TYPES } from './timeline.js';
 import { OWNERSHIP_FILTERS, VISUALIZATION_KINDS, WIDGET_SIZES } from './custom_dashboards.js';
+import {
+  CUSTOM_RULE_PREFIX, CUSTOM_RULE_SEVERITIES, DEFAULT_RULES_LIMIT, MAX_RULES_LIMIT, RULE_MODES,
+} from './ast_rules.js';
 import pkg from '../../package.json' with { type: 'json' };
 
 console.error('[+] Starting Conviso MCP Server (MCP SDK)');
@@ -861,6 +864,72 @@ function buildServer() {
     destructive: true,
     policy: ({ dry_run }) => !dry_run,
   }, (a) => gql.update_custom_dashboard(a));
+
+  /**
+   * CONVISO AST — SAST rules (logic in ast_rules.js)
+   */
+
+  tool('get_ast_rules', {
+    title: 'List AST Rules',
+    desc: `List the SAST rules Conviso AST runs for a company (the rule catalog of DevSecOps > Scan Setup > AST Global Config > SAST > Rules): id, custom (created by the company), severity, languages and mode (${RULE_MODES.join(' or ')}). Without asset_id, the modes are the company defaults; with asset_id, the modes that apply to that asset, plus company_mode where the asset set its own. Optional filters: search (id substring), languages, severities, mode, custom; page and limit (default ${DEFAULT_RULES_LIMIT}, max ${MAX_RULES_LIMIT}). summary counts the whole catalog. Requires access to the AST settings of the company.`,
+    schema: z.object({
+      company_id: z.number(),
+      asset_id: z.number().optional(),
+      search: z.string().optional(),
+      languages: z.array(z.string()).optional(),
+      severities: z.array(z.string()).optional().describe('e.g. ["high", "critical"]'),
+      mode: z.enum(RULE_MODES).optional(),
+      custom: z.boolean().optional(),
+      page: z.number().int().min(1).optional(),
+      limit: z.number().int().min(1).max(MAX_RULES_LIMIT).optional(),
+    }),
+  }, (a) => gql.get_ast_rules(a));
+
+  tool('set_ast_rules_mode', {
+    title: 'Enable or Disable AST Rules',
+    desc: 'Enable or disable SAST rules of Conviso AST. Required: company_id, rule_ids (ids from get_ast_rules) and mode (ENABLED or DISABLED). Without asset_id, changes the company defaults, which apply to every asset that inherits them; with asset_id, sets the mode on that asset itself, which then keeps it for these rules even when the company changes them (also for rules that already had that mode through the company). Ids not in the catalog are rejected and nothing is changed. Returns changed and unchanged (already in that mode) ids. Changes apply from the next scan; disabling a rule does not close the findings it already reported.',
+    schema: z.object({
+      company_id: z.number(),
+      asset_id: z.number().optional(),
+      rule_ids: z.array(z.string().min(1)).min(1).max(500),
+      mode: z.enum(RULE_MODES),
+    }),
+    write: true,
+  }, (a) => gql.set_ast_rules_mode(a));
+
+  tool('create_ast_custom_rule', {
+    title: 'Create AST Custom Rule',
+    desc: `Create a custom Semgrep rule for Conviso AST at company level. It is enabled and runs from the next scan of every asset that inherits the company SAST settings. Required: company_id, rule_id (stable and descriptive, e.g. python.print-detection; the ${CUSTOM_RULE_PREFIX} prefix is added when missing, and every finding shows it), languages (Semgrep language names, e.g. python, javascript, java), message (what the finding tells the developer) and severity (${CUSTOM_RULE_SEVERITIES.join(', ')}). Detection: at least one of pattern, patterns, pattern_either or pattern_regex, in Semgrep syntax (patterns and pattern_either take Semgrep operator lists); pattern_inside, pattern_not, pattern_not_inside and pattern_not_regex narrow it. Optional: metadata (e.g. {cwe: "CWE-79"}) and fix. Validation errors from the platform come back in errors.`,
+    schema: z.object({
+      company_id: z.number(),
+      rule_id: z.string().min(1),
+      languages: z.array(z.string().min(1)).min(1),
+      message: z.string().min(1),
+      severity: z.enum(CUSTOM_RULE_SEVERITIES),
+      pattern: z.string().optional(),
+      patterns: z.array(z.any()).optional(),
+      pattern_either: z.array(z.any()).optional(),
+      pattern_regex: z.string().optional(),
+      pattern_inside: z.any().optional(),
+      pattern_not: z.any().optional(),
+      pattern_not_inside: z.any().optional(),
+      pattern_not_regex: z.string().optional(),
+      metadata: z.record(z.string(), z.any()).optional(),
+      fix: z.string().optional(),
+    }),
+    write: true,
+  }, (a) => gql.create_ast_custom_rule(a));
+
+  tool('delete_ast_custom_rule', {
+    title: 'Delete AST Custom Rule',
+    desc: 'Delete a custom SAST rule of a company (custom=true in get_ast_rules). Conviso rules cannot be deleted: disable them with set_ast_rules_mode. Where the rule is disabled, at company level or on assets with their own SAST settings, it is enabled again before the deletion, so that setting does not carry over to a future rule created with the same id. Required: company_id, rule_id. WARNING: cannot be undone.',
+    schema: z.object({
+      company_id: z.number(),
+      rule_id: z.string().min(1),
+    }),
+    write: true,
+    destructive: true,
+  }, (a) => gql.delete_ast_custom_rule(a));
 
   return server;
 }

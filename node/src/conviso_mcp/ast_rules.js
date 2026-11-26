@@ -1,0 +1,411 @@
+/**
+ * Conviso AST rules: list, enable/disable, create and delete the SAST rules of a company.
+ *
+ * The rule catalog (astRulesInfo) gives each rule's languages and severity. Whether a rule runs
+ * lives in the AST configuration (astConfig, sast.policy.rules[].mode), which the platform
+ * resolves in layers: global defaults, then the company, then an asset. updateAstConfig merges
+ * the rules it receives by id into the level it is sent to, so the tools send only the rules
+ * they change. Checked against the production API:
+ *   - mode accepts only "report" (shown as Enabled in the platform) and "disabled";
+ *   - an asset-level mode wins over the company's for that rule; the asset keeps following the
+ *     company for every other rule;
+ *   - updateAstConfig accepts rule ids that do not exist and stores them, so ids are checked
+ *     against the catalog before any write;
+ *   - deleting a custom rule leaves its mode entries behind, and a "disabled" entry applies again
+ *     to a later rule created with the same id (see deleteAstCustomRule);
+ *   - custom rule ids must start with "custom."; the platform does not validate languages;
+ *   - the mutations report validation failures in their payload `errors`, not as GraphQL errors.
+ */
+
+export const RULE_MODES = ['ENABLED', 'DISABLED'];
+export const CUSTOM_RULE_SEVERITIES = ['low', 'medium', 'high', 'critical'];
+export const CUSTOM_RULE_PREFIX = 'custom.';
+export const DEFAULT_RULES_LIMIT = 50;
+export const MAX_RULES_LIMIT = 200;
+
+// The platform's values for RULE_MODES.
+const PLATFORM_MODE = { ENABLED: 'report', DISABLED: 'disabled' };
+const SCAN_CONFIGS_PER_PAGE = 100;
+
+const NOTES = {
+  company: 'Company-level modes apply to every asset that inherits the company SAST settings, from its next scan. An asset that set its own mode for a rule keeps it.',
+  asset: 'Asset-level modes override the company for these rules only; the asset keeps following the company for every other rule. To make the asset follow the company again, use Restore Defaults in the asset scan config SAST settings on the platform.',
+  assetPinned: 'Every rule in rule_ids is now set on the asset itself, including those in unchanged (they already had this mode through the company settings), so later company changes to them no longer apply to this asset.',
+  findings: 'Disabling a rule does not close or delete the findings it already reported.',
+};
+
+function publicError(status, message, data) {
+  const e = new Error(message);
+  e.status = status;
+  e.publicMessage = message;
+  if (data) e.publicData = data;
+  return e;
+}
+
+function parseJson(value) {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+/** "custom.x" stays as is; "x" becomes "custom.x" (the platform adds the same prefix in its editor). */
+export function customRuleId(ruleId) {
+  const id = String(ruleId ?? '').trim();
+  return id.startsWith(CUSTOM_RULE_PREFIX) ? id : `${CUSTOM_RULE_PREFIX}${id}`;
+}
+
+// --- GraphQL documents ------------------------------------------------------
+
+export const RULES_QUERY = `
+  query AstRules($companyId: ID!, $assetId: ID, $withAsset: Boolean!) {
+    astRulesInfo(companyId: $companyId) { info }
+    company: astConfig(companyId: $companyId, includeCustomRules: true) { config }
+    asset: astConfig(companyId: $companyId, assetId: $assetId, includeCustomRules: true) @include(if: $withAsset) { config }
+  }
+`;
+
+export const SCAN_CONFIGS_QUERY = `
+  query AstScanConfigs($companyId: ID!, $page: Int!, $perPage: Int!) {
+    scanConfigs(companyId: $companyId, pagination: { page: $page, perPage: $perPage }, filters: { scanType: AST }) {
+      collection { overriddenModules asset { id } branch { id } }
+      metadata { totalPages }
+    }
+  }
+`;
+
+export const ASSET_RULE_MODE_QUERY = `
+  query AstAssetConfig($companyId: ID!, $assetId: ID!) {
+    astConfig(companyId: $companyId, assetId: $assetId, includeCustomRules: true) { config }
+  }
+`;
+
+// The only three mutations this module sends (operation_allowlist.js DEDICATED_MUTATIONS).
+export const UPDATE_CONFIG_MUTATION = `
+  mutation UpdateAstConfig($input: UpdateAstConfigInput!) {
+    updateAstConfig(input: $input) { errors }
+  }
+`;
+
+export const CREATE_RULE_MUTATION = `
+  mutation CreateAstCustomRule($input: CreateAstCustomRuleInput!) {
+    createAstCustomRule(input: $input) { errors rule }
+  }
+`;
+
+export const DELETE_RULE_MUTATION = `
+  mutation DeleteAstCustomRule($input: DeleteAstCustomRuleInput!) {
+    deleteAstCustomRule(input: $input) { errors success }
+  }
+`;
+
+// --- Errors -------------------------------------------------------------------
+
+/**
+ * GraphQL errors read by extensions.code, never by message. Unknown errors pass through
+ * unchanged: sanitizeError hides them and returns only the GraphQL messages as details.
+ */
+export function mapAstError(err, { companyId = null } = {}) {
+  const codes = (err?.graphqlExtensions || []).map((x) => x?.code);
+  if (codes.includes('NOT_AUTHORIZED')) {
+    const e = publicError(403, 'Not authorized to view or change the AST configuration of this company.');
+    e.authHint = `The API key's user needs access to the AST settings (DevSecOps > Scan Setup) of company ${companyId ?? ''}`.trim();
+    return e;
+  }
+  return err;
+}
+
+/** Payload errors of the AST mutations, e.g. "AstV2::CustomRuleValidator - rule already exists". */
+function payloadErrors(errors) {
+  return (Array.isArray(errors) ? errors : [])
+    .filter((x) => typeof x === 'string' && x)
+    .map((x) => x.replace(/^AstV2::\w+ - /, ''));
+}
+
+function rejectOnPayloadErrors(errors, message) {
+  const list = payloadErrors(errors);
+  if (list.length) throw publicError(400, message, { errors: list });
+}
+
+async function run(execute, query, variables, context) {
+  try {
+    return await execute(query, variables);
+  } catch (err) {
+    throw mapAstError(err, context);
+  }
+}
+
+// --- Rule state -----------------------------------------------------------------
+
+function modesOf(config) {
+  const rules = parseJson(config)?.sast?.policy?.rules;
+  const modes = new Map();
+  for (const rule of Array.isArray(rules) ? rules : []) {
+    if (rule?.id) modes.set(rule.id, rule.mode);
+  }
+  return modes;
+}
+
+function toMode(platformMode) {
+  if (platformMode === PLATFORM_MODE.ENABLED) return 'ENABLED';
+  if (platformMode === PLATFORM_MODE.DISABLED) return 'DISABLED';
+  return null;
+}
+
+/**
+ * Catalog rules with their mode at the requested level. Mode entries without a catalog rule
+ * (left behind by deleted custom rules) are not rules and are left out.
+ */
+export function buildRuleState(data, { assetId = null } = {}) {
+  const info = parseJson(data?.astRulesInfo?.info)?.sast?.rules;
+  if (!info || typeof info !== 'object') {
+    throw publicError(502, 'The platform did not return the AST rule catalog.');
+  }
+  const companyModes = modesOf(data?.company?.config);
+  const assetModes = assetId == null ? null : modesOf(data?.asset?.config);
+  return Object.entries(info).map(([id, rule]) => {
+    const companyMode = toMode(companyModes.get(id));
+    const mode = assetModes ? toMode(assetModes.get(id)) : companyMode;
+    const out = {
+      id,
+      custom: rule?.custom === true,
+      severity: rule?.severity ?? null,
+      languages: Array.isArray(rule?.languages) ? rule.languages : [],
+      mode,
+    };
+    if (assetModes && companyMode !== mode) out.company_mode = companyMode;
+    return out;
+  });
+}
+
+async function fetchRuleData(execute, companyId, assetId) {
+  const withAsset = assetId != null;
+  return run(execute, RULES_QUERY, {
+    companyId,
+    assetId: withAsset ? assetId : null,
+    withAsset,
+  }, { companyId });
+}
+
+async function loadRuleState(execute, companyId, assetId) {
+  return buildRuleState(await fetchRuleData(execute, companyId, assetId), { assetId });
+}
+
+function matches(rule, { search, languages, severities, mode, custom }) {
+  if (search && !rule.id.toLowerCase().includes(search.toLowerCase())) return false;
+  if (languages?.length) {
+    const wanted = new Set(languages.map((l) => l.toLowerCase()));
+    if (!rule.languages.some((l) => wanted.has(String(l).toLowerCase()))) return false;
+  }
+  if (severities?.length) {
+    const wanted = new Set(severities.map((s) => s.toLowerCase()));
+    if (!wanted.has(String(rule.severity).toLowerCase())) return false;
+  }
+  if (mode && rule.mode !== mode) return false;
+  if (custom !== undefined && rule.custom !== custom) return false;
+  return true;
+}
+
+function levelOf(assetId) {
+  return assetId == null ? 'company' : 'asset';
+}
+
+// --- Tool entry points --------------------------------------------------------------
+
+export async function getAstRules(execute, args = {}) {
+  const { company_id: companyId, asset_id: assetId = null } = args;
+  const limit = Math.min(Math.max(args.limit ?? DEFAULT_RULES_LIMIT, 1), MAX_RULES_LIMIT);
+  const page = Math.max(args.page ?? 1, 1);
+  const rules = await loadRuleState(execute, companyId, assetId);
+  const filtered = rules.filter((r) => matches(r, args));
+  const count = (list, pred) => list.filter(pred).length;
+  return {
+    level: levelOf(assetId),
+    rules: filtered.slice((page - 1) * limit, page * limit),
+    metadata: {
+      totalCount: filtered.length,
+      totalPages: Math.ceil(filtered.length / limit),
+      currentPage: page,
+      limitValue: limit,
+    },
+    summary: {
+      total: rules.length,
+      enabled: count(rules, (r) => r.mode === 'ENABLED'),
+      disabled: count(rules, (r) => r.mode === 'DISABLED'),
+      custom: count(rules, (r) => r.custom),
+    },
+    notes: [assetId == null ? NOTES.company : NOTES.asset],
+  };
+}
+
+export async function setAstRulesMode(execute, args = {}) {
+  const { company_id: companyId, asset_id: assetId = null, mode } = args;
+  if (!RULE_MODES.includes(mode)) throw publicError(400, `mode must be one of ${RULE_MODES.join(', ')}.`);
+  const ids = [...new Set((args.rule_ids || []).map((id) => String(id).trim()).filter(Boolean))];
+  if (!ids.length) throw publicError(400, 'rule_ids must list at least one rule id.');
+
+  const rules = new Map((await loadRuleState(execute, companyId, assetId)).map((r) => [r.id, r]));
+  const unknown = ids.filter((id) => !rules.has(id));
+  if (unknown.length) {
+    // The platform would store these silently and they would match no rule.
+    throw publicError(404, 'Some rule ids are not in the AST rule catalog of this company. Nothing was changed. Find the ids with get_ast_rules.', {
+      unknown_rule_ids: unknown,
+    });
+  }
+  const changed = ids.filter((id) => rules.get(id).mode !== mode);
+  const unchanged = ids.filter((id) => rules.get(id).mode === mode);
+  // An asset may already have the mode only through the company settings. The asset-level
+  // write is what makes it keep that mode when the company changes, so every id is sent there.
+  const toSend = assetId == null ? changed : ids;
+  if (toSend.length) {
+    const input = {
+      companyId,
+      config: { sast: { policy: { rules: toSend.map((id) => ({ id, mode: PLATFORM_MODE[mode] })) } } },
+    };
+    if (assetId != null) input.assetId = assetId;
+    const data = await run(execute, UPDATE_CONFIG_MUTATION, { input }, { companyId });
+    rejectOnPayloadErrors(data?.updateAstConfig?.errors, 'The platform rejected the AST configuration change. Nothing was changed.');
+  }
+  const notes = assetId == null ? [NOTES.company] : [NOTES.asset, NOTES.assetPinned];
+  if (mode === 'DISABLED') notes.push(NOTES.findings);
+  return { level: levelOf(assetId), mode, changed, unchanged, notes };
+}
+
+export async function createAstCustomRule(execute, args = {}) {
+  const companyId = args.company_id;
+  const id = customRuleId(args.rule_id);
+  if (id === CUSTOM_RULE_PREFIX) throw publicError(400, 'rule_id is required.');
+
+  const input = {
+    companyId,
+    id,
+    languages: args.languages,
+    message: args.message,
+    severity: args.severity,
+    pattern: args.pattern,
+    patterns: args.patterns,
+    patternEither: args.pattern_either,
+    patternInside: args.pattern_inside,
+    patternNot: args.pattern_not,
+    patternNotInside: args.pattern_not_inside,
+    patternRegex: args.pattern_regex,
+    patternNotRegex: args.pattern_not_regex,
+    metadata: args.metadata,
+    fix: args.fix,
+  };
+  for (const key of Object.keys(input)) if (input[key] === undefined) delete input[key];
+
+  const before = await fetchRuleData(execute, companyId, null);
+  // The platform accepts any language name, so flag the ones no catalog rule uses.
+  const known = new Set(buildRuleState(before)
+    .flatMap((r) => r.languages.map((l) => String(l).toLowerCase())));
+  const unknownLanguages = (args.languages || []).filter((l) => !known.has(String(l).toLowerCase()));
+  // A company-level mode left by an earlier rule with this id applies to the new one.
+  const leftover = toMode(modesOf(before?.company?.config).get(id));
+
+  const data = await run(execute, CREATE_RULE_MUTATION, { input }, { companyId });
+  const payload = data?.createAstCustomRule;
+  rejectOnPayloadErrors(payload?.errors, 'The platform rejected the custom rule. Nothing was created.');
+  const rule = parseJson(payload?.rule);
+  if (!rule) throw publicError(502, 'The platform did not return the created rule.');
+
+  const disabled = leftover === 'DISABLED';
+  const result = {
+    created: true,
+    rule: {
+      id: rule.id ?? id,
+      severity: rule.severity ?? args.severity,
+      languages: rule.languages ?? args.languages,
+      mode: disabled ? 'DISABLED' : 'ENABLED',
+      definition: rule.definition,
+    },
+    notes: [disabled
+      ? 'The rule was created disabled at company level.'
+      : 'The rule is enabled at company level and runs from the next scan of every asset that inherits the company SAST settings.'],
+  };
+  const warnings = [];
+  if (disabled) {
+    warnings.push(`A company setting left by an earlier rule with the id ${id} disables this one. Enable it with set_ast_rules_mode if it should run.`);
+  }
+  if (unknownLanguages.length) {
+    warnings.push(`No rule in the catalog uses ${unknownLanguages.join(', ')}. The platform does not validate languages: check the spelling against the Semgrep language names, or the rule will never run.`);
+  }
+  if (warnings.length) result.warnings = warnings;
+  return result;
+}
+
+/** Asset scan configs that set their own SAST rule modes (overriddenModules includes "sast"). */
+async function sastOverrides(execute, companyId) {
+  const found = [];
+  for (let page = 1; ; page += 1) {
+    const data = await run(execute, SCAN_CONFIGS_QUERY, { companyId, page, perPage: SCAN_CONFIGS_PER_PAGE }, { companyId });
+    const list = data?.scanConfigs;
+    for (const c of list?.collection || []) {
+      if ((c.overriddenModules || []).includes('sast')) found.push({ assetId: c.asset?.id ?? null, branchId: c.branch?.id ?? null });
+    }
+    if (page >= (list?.metadata?.totalPages ?? 1)) return found;
+  }
+}
+
+/**
+ * Deleting a custom rule leaves its mode entries in the company and asset configurations, and a
+ * "disabled" entry applies again to a later rule created with the same id (checked against the
+ * production API). So every level that disabled the rule is set back to enabled first. Branch
+ * profiles are only reported: their override path was not verified.
+ */
+export async function deleteAstCustomRule(execute, args = {}) {
+  const companyId = args.company_id;
+  const rules = await loadRuleState(execute, companyId, null);
+  // A Conviso rule id passed as is must be refused as such, not turned into "custom.<id>".
+  const given = String(args.rule_id ?? '').trim();
+  const rule = rules.find((r) => r.id === given) ?? rules.find((r) => r.id === customRuleId(given));
+  const id = rule?.id ?? customRuleId(given);
+  if (!rule) throw publicError(404, `Custom rule '${id}' not found in the AST rule catalog of this company. Find the ids with get_ast_rules (custom=true).`);
+  if (!rule.custom) throw publicError(400, `'${id}' is a Conviso rule, not a custom one, and cannot be deleted. Disable it with set_ast_rules_mode instead.`);
+
+  const reenable = async (assetId) => {
+    const input = { companyId, config: { sast: { policy: { rules: [{ id, mode: PLATFORM_MODE.ENABLED }] } } } };
+    if (assetId != null) input.assetId = assetId;
+    const data = await run(execute, UPDATE_CONFIG_MUTATION, { input }, { companyId });
+    rejectOnPayloadErrors(data?.updateAstConfig?.errors, 'The platform rejected re-enabling the rule before deleting it. Nothing was deleted.');
+  };
+
+  const reenabled = [];
+  const warnings = [];
+  try {
+    if (rule.mode === 'DISABLED') {
+      await reenable(null);
+      reenabled.push({ level: 'company' });
+    }
+    for (const { assetId, branchId } of await sastOverrides(execute, companyId)) {
+      if (branchId != null) {
+        warnings.push(`Asset ${assetId} has a branch profile (branch ${branchId}) with its own SAST settings. If it disabled this rule, that setting stays and applies again to a future rule with the same id.`);
+        continue;
+      }
+      const data = await run(execute, ASSET_RULE_MODE_QUERY, { companyId, assetId }, { companyId });
+      if (modesOf(data?.astConfig?.config).get(id) === PLATFORM_MODE.DISABLED) {
+        await reenable(assetId);
+        reenabled.push({ level: 'asset', asset_id: Number(assetId) });
+      }
+    }
+
+    const data = await run(execute, DELETE_RULE_MUTATION, { input: { companyId, ruleId: id } }, { companyId });
+    const payload = data?.deleteAstCustomRule;
+    rejectOnPayloadErrors(payload?.errors, 'The platform rejected the deletion.');
+    if (payload?.success !== true) throw publicError(502, 'The platform did not confirm the deletion.');
+  } catch (err) {
+    // The rule still exists, but where it was disabled it now runs: say where.
+    if (reenabled.length) err.publicData = { ...err.publicData, rule_id: id, reenabled_before_failure: reenabled };
+    throw err;
+  }
+
+  const result = { deleted: true, rule_id: id };
+  if (reenabled.length) {
+    result.reenabled_before_delete = reenabled;
+    result.notes = ['The rule was enabled again where it was disabled before deleting it, so that setting does not carry over to a future rule created with the same id.'];
+  }
+  if (warnings.length) result.warnings = warnings;
+  return result;
+}
