@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-25T14:07:22.234Z",
+  "generatedAt": "2026-11-29T12:55:59.646Z",
   "schemaSource": "sdl.gql",
   "mutationCount": 39,
   "mutations": [
@@ -1499,6 +1499,12 @@
         "name": "activities",
         "type": "[ActivityAttributeInput!]",
         "required": false
+      },
+      {
+        "name": "checklistId",
+        "type": "ID",
+        "required": false,
+        "description": "Requirement template this requirement is copied from; each template fits a project once."
       },
       {
         "name": "clientMutationId",
