@@ -7,8 +7,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 
-import { GraphQLClient } from './graphql_client.js';
-import { listMutations, describeMutation } from './mutations.js';
+import { ASSET_TYPES, GraphQLClient, assertAssetTypeChosen, buildCreateAssetInput } from './graphql_client.js';
+import { listMutations, describeMutation, buildMutationQuery } from './mutations.js';
 import { WRITE_POLICY_EXEMPT } from './operation_allowlist.js';
 import { TIMELINE_OBJECT_TYPES } from './timeline.js';
 import { OWNERSHIP_FILTERS, VISUALIZATION_KINDS, WIDGET_SIZES } from './custom_dashboards.js';
@@ -119,7 +119,7 @@ const DASHBOARD_FIELDS = {
 function buildServer() {
   const server = new McpServer({
     name: pkg.name || 'conviso-mcp',
-    version: pkg.version || '0.10.0',
+    version: pkg.version || '0.11.0',
   });
 
   // Registration helper: one place for the try/catch, error shape, and annotations.
@@ -127,7 +127,7 @@ function buildServer() {
   // instead of data to serialize as JSON text. Errors still go through sanitizeError.
   function tool(name, {
     title, desc, schema, write = false, destructive = false, local = false,
-    policy = write, companyId = (args) => args.company_id, raw = false,
+    policy = write, companyId = (args) => args.company_id, raw = false, validate = null,
   }, handler) {
     server.registerTool(
       name,
@@ -144,6 +144,7 @@ function buildServer() {
       },
       async (args) => {
         try {
+          if (validate) validate(args);
           const checkPolicy = typeof policy === 'function' ? policy(args) : policy;
           if (checkPolicy) await gql.assertMcpWriteEnabled(await companyId(args));
           const result = await handler(args);
@@ -260,7 +261,7 @@ function buildServer() {
 
   tool('get_projects', {
     title: 'List Projects',
-    desc: 'List a company\'s security projects (paginated, default 25/page). Optional: search (label substring), statuses and project_types (platform labels, free text e.g. "Fixing", "Pentest"), created_after/created_before (YYYY-MM-DD), tags, analyst_emails, sort_by (default createdAt) + descending.',
+    desc: 'List a company\'s security projects (paginated, default 25/page). Optional: search (label substring), statuses (ANALYSIS, DONE, PAUSED, PLANNED; anything else is refused), project_types (platform labels, free text e.g. "Pentest"), created_after/created_before (YYYY-MM-DD), tags, analyst_emails (assigned users), sort_by (default createdAt) + descending.',
     schema: z.object({
       company_id: z.number(),
       page: z.number().optional(),
@@ -316,7 +317,7 @@ function buildServer() {
 
   tool('get_assets', {
     title: 'List Assets',
-    desc: 'List a company\'s assets (paginated, default 25/page). Optional: name/search (substring), tags, technology, business_impact (LOW, MEDIUM, HIGH, NOT_DEFINED), exploitability (INTERNET_FACING, INTERNAL, NOT_DEFINED), asset_type, environment_compromised, covered_by_scan, sort_by (updated_at, name, business_impact, risk_score) + order, extra_filters (raw AssetsSearch keys). Returns collection + metadata.',
+    desc: 'List a company\'s assets (paginated, default 25/page). Optional: name/search (substring), tags, technology, business_impact (LOW, MEDIUM, HIGH, NOT_DEFINED), exploitability (INTERNET_FACING, INTERNAL, NOT_DEFINED), asset_type (inventory section: repository, fqdn or api; cloud and certificate also work), environment_compromised, covered_by_scan, sort_by (updated_at, name, business_impact, risk_score) + order, extra_filters (raw AssetsSearch keys). Returns collection + metadata.',
     schema: z.object({
       company_id: z.number(),
       page: z.number().optional(),
@@ -532,6 +533,22 @@ function buildServer() {
     schema: z.object({ company_id: z.number(), application_id: z.number() }),
   }, ({ company_id, application_id }) => gql.get_application(company_id, application_id));
 
+  tool('get_users', {
+    title: 'List Users',
+    desc: 'List the users who have access to a company (paginated, default 25/page, max 100/page). Returns id, name, email, direct access profile, teams (with the profiles each team grants), blocked/inactive status, kind, and timestamps. '
+      + 'A null direct profile does not mean "no access": the user may get access only through a team profile. '
+      + 'Requires permission to view users in the company. Without it the Platform returns no users or only the API key\'s own user (also for searches), and the result carries a `warning` field: do not report that as the company\'s user list. '
+      + 'Optional: search (name/email substring), active_only (exclude blocked/inactive users).',
+    schema: z.object({
+      company_id: z.number(),
+      page: z.number().optional(),
+      limit: z.number().optional(),
+      search: z.string().optional(),
+      active_only: z.boolean().optional(),
+    }),
+  }, ({ company_id, page = 1, limit = 25, search, active_only }) =>
+    gql.get_users(company_id, { page, limit, search, activeOnly: active_only }));
+
   tool('get_scan_histories', {
     title: 'List Scan Histories',
     desc: 'List scan executions for a company (status, integration, duration, vulnerability counts). Optional: asset_ids, filters (raw ScansHistoriesFiltersInput).',
@@ -637,7 +654,7 @@ function buildServer() {
 
   tool('execute_mutation', {
     title: 'Execute Mutation',
-    desc: 'Run any permitted write operation by name (see list_mutations). company_id is required only for the MCP write-policy check and is not added to the GraphQL mutation input. If the user supplied an object ID but no company, call get_company_id_from_object first. variables is the mutation input — pass { input: {...} } or the input fields directly (auto-wrapped). Optional return_fields overrides the returned selection set. WARNING: performs writes; delete/bulk operations are destructive — confirm intent first.',
+    desc: 'Run any permitted write operation by name (see list_mutations). company_id is required only for the MCP write-policy check and is not added to the GraphQL mutation input. If the user supplied an object ID but no company, call get_company_id_from_object first. variables is the mutation input — pass { input: {...} } or the input fields directly (auto-wrapped). Optional return_fields overrides the returned selection set. To create an asset prefer create_asset; createAsset here needs assetType "domain" or "api", or only repoUrl. WARNING: performs writes; delete/bulk operations are destructive — confirm intent first.',
     schema: z.object({
       company_id: z.number(),
       name: z.string(),
@@ -647,6 +664,9 @@ function buildServer() {
     write: true,
     destructive: true,
     policy: ({ name }) => !WRITE_POLICY_EXEMPT.includes(name),
+    validate: ({ name, variables = {} }) => {
+      if (name === 'createAsset') assertAssetTypeChosen(buildMutationQuery(name, variables).variables.input);
+    },
   }, ({ name, variables = {}, return_fields = null }) =>
     gql.executeMutation(name, variables, return_fields));
 
@@ -719,11 +739,12 @@ function buildServer() {
 
   tool('create_asset', {
     title: 'Create Asset',
-    desc: 'Create an asset. Required: company_id, name. Optional: asset_type, url, description, business_impact (LOW, MEDIUM, HIGH, NOT_DEFINED), exploitability (INTERNET_FACING, INTERNAL, NOT_DEFINED), tags; extra = advanced CreateAssetInput fields.',
+    desc: 'Create an asset. asset_type picks the inventory section it lands in: repository (Repositories; requires repo_url, the source code repository URL, and derives the name from it unless name is given), fqdn (FQDN; requires name and url) or api (API; requires name and url). If the user did not say which type the asset is, ask before calling; never infer it. Required: company_id, asset_type. Optional: description, business_impact (LOW, MEDIUM, HIGH, NOT_DEFINED), exploitability (INTERNET_FACING, INTERNAL, NOT_DEFINED), tags; extra = advanced CreateAssetInput fields (not companyId, name, url, assetType or repoUrl).',
     schema: z.object({
       company_id: z.number(),
-      name: z.string(),
-      asset_type: z.string().optional(),
+      asset_type: z.string().optional().describe(ASSET_TYPES.join(', ')),
+      name: z.string().optional(),
+      repo_url: z.string().optional(),
       url: z.string().optional(),
       description: z.string().optional(),
       business_impact: z.string().optional(),
@@ -732,6 +753,7 @@ function buildServer() {
       extra: z.record(z.string(), z.any()).optional(),
     }),
     write: true,
+    validate: buildCreateAssetInput,
   }, (a) => gql.create_asset(a));
 
   tool('create_ticket', {
