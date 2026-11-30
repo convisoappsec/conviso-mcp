@@ -86,6 +86,8 @@ export const ALLOWED_MUTATIONS = [
 
 export const WRITE_POLICY_EXEMPT = ['createTicket'];
 
+export const executeMutationNeedsPolicy = (name) => !WRITE_POLICY_EXEMPT.includes(name);
+
 /**
  * Mutations reachable only through their dedicated tools, never through execute_mutation:
  * their input is a whole JSON document (a custom dashboard DefinitionV1) that the tool

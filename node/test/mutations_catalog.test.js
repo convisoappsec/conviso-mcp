@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getCatalog, isKnownMutation } from '../src/conviso_mcp/mutations.js';
-import { ALLOWED_MUTATIONS, WRITE_POLICY_EXEMPT } from '../src/conviso_mcp/operation_allowlist.js';
+import {
+  ALLOWED_MUTATIONS,
+  WRITE_POLICY_EXEMPT,
+  executeMutationNeedsPolicy,
+} from '../src/conviso_mcp/operation_allowlist.js';
 
 test('catalog is restricted to exactly the allowlist', () => {
   const c = getCatalog();
@@ -52,6 +56,18 @@ test('isKnownMutation enforces the whitelist', () => {
 test('the copilot callbacks stay behind the MCP write policy', () => {
   for (const name of ['submitProgramAssessmentSuggestions', 'failProgramAssessmentCopilotRun']) {
     assert.equal(WRITE_POLICY_EXEMPT.includes(name), false, `${name} must not skip the write policy`);
+  }
+});
+
+test('execute_mutation applies the write policy to the copilot callbacks', () => {
+  assert.equal(executeMutationNeedsPolicy('submitProgramAssessmentSuggestions'), true);
+  assert.equal(executeMutationNeedsPolicy('failProgramAssessmentCopilotRun'), true);
+  assert.equal(executeMutationNeedsPolicy('createTicket'), false);
+});
+
+test('the copilot callbacks are catalogued under program', () => {
+  for (const name of ['submitProgramAssessmentSuggestions', 'failProgramAssessmentCopilotRun']) {
+    assert.equal(getCatalog().mutations.find((m) => m.name === name).category, 'program', name);
   }
 });
 

@@ -9,7 +9,7 @@ import { z } from 'zod';
 
 import { ASSET_TYPES, GraphQLClient, assertAssetTypeChosen, buildCreateAssetInput } from './graphql_client.js';
 import { listMutations, describeMutation, buildMutationQuery } from './mutations.js';
-import { WRITE_POLICY_EXEMPT } from './operation_allowlist.js';
+import { executeMutationNeedsPolicy } from './operation_allowlist.js';
 import { TIMELINE_OBJECT_TYPES } from './timeline.js';
 import { OWNERSHIP_FILTERS, VISUALIZATION_KINDS, WIDGET_SIZES } from './custom_dashboards.js';
 import pkg from '../../package.json' with { type: 'json' };
@@ -663,7 +663,7 @@ function buildServer() {
     }),
     write: true,
     destructive: true,
-    policy: ({ name }) => !WRITE_POLICY_EXEMPT.includes(name),
+    policy: ({ name }) => executeMutationNeedsPolicy(name),
     validate: ({ name, variables = {} }) => {
       if (name === 'createAsset') assertAssetTypeChosen(buildMutationQuery(name, variables).variables.input);
     },
