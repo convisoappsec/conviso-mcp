@@ -18,6 +18,7 @@
  *   9. Scans                   read only  -> get_scan_histories (no mutation)
  *  10. Threat Modeling         create / update / version (read via get_threat_model_*)
  *  11. Metrics Studio          create / update custom dashboards -> DEDICATED_MUTATIONS below
+ *  12. AppSec Program          assessment copilot callbacks only (agent reports back)
  */
 export const ALLOWED_MUTATIONS = [
   // 1. Issues / Vulnerabilities (manual management only — scanner-ingestion mutations excluded)
@@ -72,7 +73,20 @@ export const ALLOWED_MUTATIONS = [
   'createThreatModelArtifactVersion',
   'updateThreatModelArtifact',
   'createThreatModelingRequirements',
+
+  // 12. AppSec Program — the assessment copilot's callbacks.
+  //
+  // Same shape as submitPentestRetestResult: the agent reports what it produced
+  // and nothing else. It cannot create a run, cannot read answers and cannot
+  // write one -- a proposal only reaches the assessment after a person accepts
+  // it in the UI, which is a separate mutation deliberately left out of here.
+  'submitProgramAssessmentSuggestions',
+  'failProgramAssessmentCopilotRun',
 ];
+
+export const WRITE_POLICY_EXEMPT = ['createTicket'];
+
+export const executeMutationNeedsPolicy = (name) => !WRITE_POLICY_EXEMPT.includes(name);
 
 /**
  * Mutations reachable only through their dedicated tools, never through execute_mutation:

@@ -32,7 +32,7 @@ const OUT_PATH = resolve(__dirname, '..', 'src', 'conviso_mcp', 'mutations_catal
 
 // Mutations whose name implies an irreversible / destructive write. Used to set
 // destructiveHint and to warn the model via list_mutations / describe_mutation.
-const DESTRUCTIVE = /^(delete|bulkDelete|remove|disassociate|revoke|cancel|debit|refund|unlink|archive)/i;
+const DESTRUCTIVE = /^(delete|bulkDelete|remove|disassociate|revoke|cancel|debit|refund|unlink|archive|fail)/i;
 
 // Coarse domain bucket used by list_mutations({ category }). Order matters — the first
 // match wins — so more specific domains are checked before broader ones (e.g. application
@@ -43,6 +43,9 @@ function categoryOf(name) {
   if (n.includes('ticket')) return 'ticket';
   if (n.includes('pentest')) return 'pentest';
   if (n.includes('threat')) return 'threat_model';
+  // Before 'requirement' and 'asset': an assessment mutation mentions neither,
+  // but "program" is the domain a reader filtering by category expects.
+  if (n.includes('program')) return 'program';
   if (n.includes('requirement')) return 'requirement';
   if (n.includes('application')) return 'application';
   if (n.includes('dast') || n.includes('asset')) return 'asset';
