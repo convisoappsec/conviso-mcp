@@ -22,10 +22,13 @@ export const CUSTOM_RULE_SEVERITIES = ['low', 'medium', 'high', 'critical'];
 export const CUSTOM_RULE_PREFIX = 'custom.';
 export const DEFAULT_RULES_LIMIT = 50;
 export const MAX_RULES_LIMIT = 200;
+// Platform limit for a custom rule id, prefix included (AstV2::CustomRuleValidator).
+export const MAX_RULE_ID_LENGTH = 255;
 
 // The platform's values for RULE_MODES.
 const PLATFORM_MODE = { ENABLED: 'report', DISABLED: 'disabled' };
-const SCAN_CONFIGS_PER_PAGE = 100;
+const SCAN_CONFIGS_PER_PAGE = 100; // platform max_limit for paginated collections
+const MAX_SCAN_CONFIG_PAGES = 10;
 
 const NOTES = {
   company: 'Company-level modes apply to every asset that inherits the company SAST settings, from its next scan. An asset that set its own mode for a rule keeps it.',
@@ -277,6 +280,9 @@ export async function createAstCustomRule(execute, args = {}) {
   const companyId = args.company_id;
   const id = customRuleId(args.rule_id);
   if (id === CUSTOM_RULE_PREFIX) throw publicError(400, 'rule_id is required.');
+  if (id.length > MAX_RULE_ID_LENGTH) {
+    throw publicError(400, `rule_id has ${id.length} characters with the ${CUSTOM_RULE_PREFIX} prefix; the platform allows at most ${MAX_RULE_ID_LENGTH}.`);
+  }
 
   const input = {
     companyId,
@@ -336,17 +342,26 @@ export async function createAstCustomRule(execute, args = {}) {
   return result;
 }
 
-/** Asset scan configs that set their own SAST rule modes (overriddenModules includes "sast"). */
+/**
+ * Asset scan configs that set their own SAST rule modes (overriddenModules includes "sast").
+ * Unlike the capped listings elsewhere, a partial result here would leave a disabled setting
+ * behind, so more pages than the cap is an error, raised before anything is written.
+ */
 async function sastOverrides(execute, companyId) {
   const found = [];
-  for (let page = 1; ; page += 1) {
+  let totalPages = 1;
+  for (let page = 1; page <= Math.min(totalPages, MAX_SCAN_CONFIG_PAGES); page += 1) {
     const data = await run(execute, SCAN_CONFIGS_QUERY, { companyId, page, perPage: SCAN_CONFIGS_PER_PAGE }, { companyId });
     const list = data?.scanConfigs;
     for (const c of list?.collection || []) {
       if ((c.overriddenModules || []).includes('sast')) found.push({ assetId: c.asset?.id ?? null, branchId: c.branch?.id ?? null });
     }
-    if (page >= (list?.metadata?.totalPages ?? 1)) return found;
+    totalPages = Number(list?.metadata?.totalPages) || 1;
   }
+  if (totalPages > MAX_SCAN_CONFIG_PAGES) {
+    throw publicError(409, `The company has more than ${MAX_SCAN_CONFIG_PAGES * SCAN_CONFIGS_PER_PAGE} AST scan configs, too many to check every asset for a setting that disables this rule. Nothing was changed.`);
+  }
+  return found;
 }
 
 /**
@@ -372,6 +387,8 @@ export async function deleteAstCustomRule(execute, args = {}) {
     rejectOnPayloadErrors(data?.updateAstConfig?.errors, 'The platform rejected re-enabling the rule before deleting it. Nothing was deleted.');
   };
 
+  // Read before the first write, so a failure here leaves everything as it was.
+  const overrides = await sastOverrides(execute, companyId);
   const reenabled = [];
   const warnings = [];
   try {
@@ -379,7 +396,7 @@ export async function deleteAstCustomRule(execute, args = {}) {
       await reenable(null);
       reenabled.push({ level: 'company' });
     }
-    for (const { assetId, branchId } of await sastOverrides(execute, companyId)) {
+    for (const { assetId, branchId } of overrides) {
       if (branchId != null) {
         warnings.push(`Asset ${assetId} has a branch profile (branch ${branchId}) with its own SAST settings. If it disabled this rule, that setting stays and applies again to a future rule with the same id.`);
         continue;

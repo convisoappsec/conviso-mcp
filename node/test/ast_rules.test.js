@@ -278,6 +278,21 @@ test('create_ast_custom_rule turns payload errors into a 400', async () => {
   );
 });
 
+test('create_ast_custom_rule refuses an id longer than the platform allows, prefix included', async () => {
+  const { execute, calls } = fakeExecute({
+    AstRules: rulesHandler(),
+    CreateAstCustomRule: ({ input }) => ({ createAstCustomRule: { errors: [], rule: { id: input.id, languages: ['python'], severity: 'low' } } }),
+  });
+  const args = { company_id: 600, languages: ['python'], message: 'm', severity: 'low', pattern: 'a' };
+  // 255 characters without the prefix become 262 with it.
+  await assert.rejects(createAstCustomRule(execute, { ...args, rule_id: 'a'.repeat(255) }),
+    (e) => e.status === 400 && /262 characters/.test(e.publicMessage) && /at most 255/.test(e.publicMessage));
+  assert.equal(calls.length, 0);
+
+  const result = await createAstCustomRule(execute, { ...args, rule_id: `custom.${'a'.repeat(248)}` });
+  assert.equal(result.rule.id.length, 255);
+});
+
 test('delete_ast_custom_rule refuses unknown and Conviso rules without writing', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
   await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.deleted' }), (e) => e.status === 404);
@@ -327,6 +342,18 @@ test('delete_ast_custom_rule enables the rule where it is disabled before deleti
   assert.deepEqual(result.reenabled_before_delete, [{ level: 'company' }, { level: 'asset', asset_id: 7 }]);
   assert.equal(result.warnings.length, 1);
   assert.match(result.warnings[0], /Asset 10 has a branch profile/);
+});
+
+test('delete_ast_custom_rule refuses, before writing, a company with more scan configs than it can check', async () => {
+  const company = config({ 'custom.python.print': 'disabled' });
+  const { execute, calls } = fakeExecute({
+    AstRules: rulesHandler({ company }),
+    AstScanConfigs: () => ({ scanConfigs: { collection: [], metadata: { totalPages: 11 } } }),
+  });
+  await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' }),
+    (e) => e.status === 409 && /more than 1000 AST scan configs/.test(e.publicMessage));
+  assert.equal(calls.filter((c) => c.op === 'AstScanConfigs').length, 10);
+  assert.equal(writes(calls).length, 0);
 });
 
 test('delete_ast_custom_rule writes only the deletion when the rule is enabled everywhere', async () => {

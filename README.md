@@ -124,7 +124,8 @@ AST Global Config → SAST → Rules** (company defaults) and in each asset's sc
    Disabling a rule does not close the findings it already reported.
 3. `create_ast_custom_rule({ company_id, rule_id, languages, message, severity, pattern })`
    creates a custom Semgrep rule for the company, enabled for every asset that inherits the
-   company settings. The `custom.` prefix is added to `rule_id` when missing. Detection takes
+   company settings. The `custom.` prefix is added to `rule_id` when missing, and the platform
+   accepts at most 255 characters with it. Detection takes
    `pattern`, `patterns`, `pattern_either` or `pattern_regex` (narrowed by `pattern_inside`,
    `pattern_not`, `pattern_not_inside` and `pattern_not_regex`). The platform does not validate
    languages, so the tool warns about a language that no rule in the catalog uses.
@@ -132,6 +133,8 @@ AST Global Config → SAST → Rules** (company defaults) and in each asset's sc
    be deleted, only disabled. The platform keeps a deleted rule's mode settings, and a disabled
    one would apply again to a future rule created with the same id, so the tool enables the rule
    first wherever it is disabled: at company level and on assets with their own SAST settings.
+   In a company with more than 1,000 AST scan configs it cannot check every asset, so it
+   refuses the deletion without changing anything.
 
 The API key's user needs access to the AST settings of the company.
 
