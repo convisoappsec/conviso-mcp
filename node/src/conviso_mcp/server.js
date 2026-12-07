@@ -119,7 +119,7 @@ const DASHBOARD_FIELDS = {
 function buildServer() {
   const server = new McpServer({
     name: pkg.name || 'conviso-mcp',
-    version: pkg.version || '0.11.0',
+    version: pkg.version || '0.12.0',
   });
 
   // Registration helper: one place for the try/catch, error shape, and annotations.
