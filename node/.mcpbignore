@@ -1,0 +1,7 @@
+# Left out of the .mcpb bundle: none of these is loaded at runtime.
+# The bundle ships the server (src/), its production node_modules, the manifest,
+# package.json (it declares "type": "module"), assets, README and LICENSE.
+# Anchored with a leading "/" so they never match folders inside node_modules.
+/test/
+/scripts/
+/Dockerfile
