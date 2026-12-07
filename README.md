@@ -1,4 +1,4 @@
-<img src="https://blog.convisoappsec.com/wp-content/uploads/2022/02/Logo.png" width="128">
+<img src="node/assets/conviso_banner.png" width="128">
 
 # Conviso MCP Server
 
