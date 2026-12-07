@@ -354,7 +354,10 @@ async function sastOverrides(execute, companyId) {
     const data = await run(execute, SCAN_CONFIGS_QUERY, { companyId, page, perPage: SCAN_CONFIGS_PER_PAGE }, { companyId });
     const list = data?.scanConfigs;
     for (const c of list?.collection || []) {
-      if ((c.overriddenModules || []).includes('sast')) found.push({ assetId: c.asset?.id ?? null, branchId: c.branch?.id ?? null });
+      // Only asset configs: deleteAstCustomRule handles the company level on its own.
+      if (c.asset?.id != null && (c.overriddenModules || []).includes('sast')) {
+        found.push({ assetId: c.asset.id, branchId: c.branch?.id ?? null });
+      }
     }
     totalPages = Number(list?.metadata?.totalPages) || 1;
   }

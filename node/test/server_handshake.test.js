@@ -137,6 +137,8 @@ test('server boots on stdio and lists all tools', async () => {
   assert.deepEqual(createRule.inputSchema.properties.severity.enum, ['low', 'medium', 'high', 'critical']);
   const deleteRule = tools.find((t) => t.name === 'delete_ast_custom_rule');
   assert.equal(deleteRule.annotations.destructiveHint, true);
+  // readOnlyHint false is what puts the three writes behind the company MCP write policy.
+  assert.equal(deleteRule.annotations.readOnlyHint, false);
   assert.deepEqual(deleteRule.inputSchema.required, ['company_id', 'rule_id']);
   // The platform's "report" mode must not leak into the tool vocabulary.
   for (const t of [rules, setMode, createRule, deleteRule]) assert.ok(!/\breport\b/.test(t.description), `${t.name} mentions mode report`);

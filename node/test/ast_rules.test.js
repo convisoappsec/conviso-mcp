@@ -196,6 +196,16 @@ test('set_ast_rules_mode at asset level also sets rules that have the mode only 
   assert.ok(result.notes.some((n) => /later company changes/.test(n)));
 });
 
+test('set_ast_rules_mode at asset level writes nothing when the asset is not in the company', async () => {
+  // The platform scopes asset_id to company_id: an asset of another company is "not found".
+  const err = Object.assign(new Error('asset or branch not found'), { graphqlErrors: ['asset or branch not found'] });
+  const { execute, calls } = fakeExecute({ AstRules: () => { throw err; } });
+  await assert.rejects(setAstRulesMode(execute, {
+    company_id: 600, asset_id: 69154, rule_ids: ['rules.baseline.python.pickle'], mode: 'DISABLED',
+  }), (e) => e === err);
+  assert.equal(writes(calls).length, 0);
+});
+
 test('set_ast_rules_mode rejects ids outside the catalog without writing', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
   await assert.rejects(
@@ -342,6 +352,28 @@ test('delete_ast_custom_rule enables the rule where it is disabled before deleti
   assert.deepEqual(result.reenabled_before_delete, [{ level: 'company' }, { level: 'asset', asset_id: 7 }]);
   assert.equal(result.warnings.length, 1);
   assert.match(result.warnings[0], /Asset 10 has a branch profile/);
+});
+
+test('delete_ast_custom_rule skips scan configs without an asset', async () => {
+  const company = config({ 'custom.python.print': 'disabled' });
+  const { execute, calls } = fakeExecute({
+    AstRules: rulesHandler({ company }),
+    AstScanConfigs: () => ({
+      scanConfigs: {
+        collection: [{ overriddenModules: ['sast'], asset: null, branch: null }],
+        metadata: { totalPages: 1 },
+      },
+    }),
+    UpdateAstConfig: () => ({ updateAstConfig: { errors: [] } }),
+    DeleteAstCustomRule: () => ({ deleteAstCustomRule: { errors: [], success: true } }),
+  });
+  const result = await deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' });
+  assert.equal(calls.filter((c) => c.op === 'AstAssetConfig').length, 0);
+  assert.deepEqual(writes(calls).map((c) => [c.op, c.variables.input.assetId ?? null]), [
+    ['UpdateAstConfig', null],
+    ['DeleteAstCustomRule', null],
+  ]);
+  assert.deepEqual(result.reenabled_before_delete, [{ level: 'company' }]);
 });
 
 test('delete_ast_custom_rule refuses, before writing, a company with more scan configs than it can check', async () => {
