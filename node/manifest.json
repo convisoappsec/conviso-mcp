@@ -109,7 +109,7 @@
     },
     {
       "name": "get_requirement",
-      "description": "Get a single requirement/checklist by id."
+      "description": "Get a single requirement/checklist template by id, including its checklist items (check: id, label, description, reference)."
     },
     {
       "name": "get_project_requirements",
