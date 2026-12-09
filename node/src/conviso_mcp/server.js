@@ -443,7 +443,7 @@ function buildServer() {
 
   tool('get_requirement', {
     title: 'Requirement Details',
-    desc: 'Get a requirement/checklist by ID.',
+    desc: 'Get a requirement/checklist (playbook) template by ID, including its checklist items in check (id, label, description, reference). For instantiated activities with status/evidence inside a specific project, use get_project_requirement_activities.',
     schema: z.object({ company_id: z.number(), requirement_id: z.number() }),
   }, ({ company_id, requirement_id }) => gql.get_requirement(company_id, requirement_id));
 

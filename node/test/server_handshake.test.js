@@ -78,6 +78,13 @@ test('server boots on stdio and lists all tools', async () => {
   assert.deepEqual(activities.inputSchema.required, ['project_id', 'project_requirement_id']);
   assert.ok('has_attachments' in activities.inputSchema.properties);
 
+  const reqDetails = tools.find((t) => t.name === 'get_requirement');
+  assert.equal(reqDetails.annotations.readOnlyHint, true);
+  assert.equal(reqDetails.annotations.destructiveHint, false);
+  assert.deepEqual(reqDetails.inputSchema.required, ['company_id', 'requirement_id']);
+  assert.match(reqDetails.description, /checklist items/i);
+  assert.match(reqDetails.description, /get_project_requirement_activities/);
+
   // New read tools: read-only, with the ids each one cannot work without.
   const expectations = {
     get_activity_attachments: ['project_id', 'activity_id'],
