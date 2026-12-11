@@ -4,7 +4,7 @@
  * Not part of `npm test` (it needs a real API key and writes to a real company).
  *
  * Usage (from node/):
- *   CONVISO_API_KEY=... node scripts/smoke_ast_rules.mjs --company 600 [--asset 28946]
+ *   CONVISO_API_KEY=... node scripts/smoke_ast_rules.mjs --company <id> [--asset <id>]
  *
  * Steps: list -> create a custom rule that matches no real code -> disable it at company level
  * -> (with --asset) disable it on the asset -> enable at company level and check the asset keeps

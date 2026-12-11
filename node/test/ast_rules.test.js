@@ -114,22 +114,22 @@ test('buildRuleState fails clearly when the catalog is missing', () => {
 
 test('get_ast_rules filters, paginates and counts the whole catalog', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
-  const all = await getAstRules(execute, { company_id: 600 });
+  const all = await getAstRules(execute, { company_id: 1 });
   assert.equal(all.level, 'company');
   assert.deepEqual(all.summary, { total: 4, enabled: 3, disabled: 1, custom: 1 });
   assert.equal(all.metadata.totalCount, 4);
-  assert.deepEqual(calls[0].variables, { companyId: 600, assetId: null, withAsset: false });
+  assert.deepEqual(calls[0].variables, { companyId: 1, assetId: null, withAsset: false });
 
-  const python = await getAstRules(execute, { company_id: 600, languages: ['Python'], mode: 'ENABLED' });
+  const python = await getAstRules(execute, { company_id: 1, languages: ['Python'], mode: 'ENABLED' });
   assert.deepEqual(python.rules.map((r) => r.id), ['rules.baseline.python.pickle', 'custom.python.print']);
 
-  const custom = await getAstRules(execute, { company_id: 600, custom: true });
+  const custom = await getAstRules(execute, { company_id: 1, custom: true });
   assert.deepEqual(custom.rules.map((r) => r.id), ['custom.python.print']);
 
-  const severe = await getAstRules(execute, { company_id: 600, severities: ['HIGH', 'medium'], search: 'BASELINE' });
+  const severe = await getAstRules(execute, { company_id: 1, severities: ['HIGH', 'medium'], search: 'BASELINE' });
   assert.deepEqual(severe.rules.map((r) => r.id), ['rules.baseline.python.pickle', 'rules.baseline.java.xxe']);
 
-  const page2 = await getAstRules(execute, { company_id: 600, page: 2, limit: 3 });
+  const page2 = await getAstRules(execute, { company_id: 1, page: 2, limit: 3 });
   assert.deepEqual(page2.rules.map((r) => r.id), ['custom.python.print']);
   assert.deepEqual(page2.metadata, { totalCount: 4, totalPages: 2, currentPage: 2, limitValue: 3 });
   assert.equal(page2.summary.total, 4);
@@ -137,10 +137,10 @@ test('get_ast_rules filters, paginates and counts the whole catalog', async () =
 
 test('get_ast_rules with asset_id reads the asset level in the same request', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler({ asset: config({ 'rules.baseline.java.xxe': 'report' }) }) });
-  const result = await getAstRules(execute, { company_id: 600, asset_id: 7 });
+  const result = await getAstRules(execute, { company_id: 1, asset_id: 7 });
   assert.equal(result.level, 'asset');
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].variables, { companyId: 600, assetId: 7, withAsset: true });
+  assert.deepEqual(calls[0].variables, { companyId: 1, assetId: 7, withAsset: true });
   assert.match(calls[0].query, /asset: astConfig\(companyId: \$companyId, assetId: \$assetId, includeCustomRules: true\) @include\(if: \$withAsset\)/);
   const xxe = result.rules.find((r) => r.id === 'rules.baseline.java.xxe');
   assert.equal(xxe.mode, 'ENABLED');
@@ -154,7 +154,7 @@ test('set_ast_rules_mode sends only the rules that change, in the platform vocab
     UpdateAstConfig: () => ({ updateAstConfig: { errors: [] } }),
   });
   const result = await setAstRulesMode(execute, {
-    company_id: 600,
+    company_id: 1,
     rule_ids: ['rules.baseline.python.pickle', 'rules.baseline.java.xxe', 'rules.baseline.python.pickle'],
     mode: 'DISABLED',
   });
@@ -165,7 +165,7 @@ test('set_ast_rules_mode sends only the rules that change, in the platform vocab
   const [write] = writes(calls);
   // Only rules: the rest of the configuration (timeouts, excludes, other modules) is untouched.
   assert.deepEqual(write.variables, {
-    input: { companyId: 600, config: { sast: { policy: { rules: [{ id: 'rules.baseline.python.pickle', mode: 'disabled' }] } } } },
+    input: { companyId: 1, config: { sast: { policy: { rules: [{ id: 'rules.baseline.python.pickle', mode: 'disabled' }] } } } },
   });
 });
 
@@ -174,10 +174,10 @@ test('set_ast_rules_mode at asset level sends assetId and enables with mode repo
     AstRules: rulesHandler({ asset: config({ 'rules.baseline.java.xxe': 'disabled' }) }),
     UpdateAstConfig: () => ({ updateAstConfig: { errors: [] } }),
   });
-  const result = await setAstRulesMode(execute, { company_id: 600, asset_id: 7, rule_ids: ['rules.baseline.java.xxe'], mode: 'ENABLED' });
+  const result = await setAstRulesMode(execute, { company_id: 1, asset_id: 7, rule_ids: ['rules.baseline.java.xxe'], mode: 'ENABLED' });
   assert.equal(result.level, 'asset');
   assert.deepEqual(writes(calls)[0].variables.input, {
-    companyId: 600, assetId: 7, config: { sast: { policy: { rules: [{ id: 'rules.baseline.java.xxe', mode: 'report' }] } } },
+    companyId: 1, assetId: 7, config: { sast: { policy: { rules: [{ id: 'rules.baseline.java.xxe', mode: 'report' }] } } },
   });
 });
 
@@ -188,7 +188,7 @@ test('set_ast_rules_mode at asset level also sets rules that have the mode only 
     UpdateAstConfig: () => ({ updateAstConfig: { errors: [] } }),
   });
   const result = await setAstRulesMode(execute, {
-    company_id: 600, asset_id: 7, rule_ids: ['rules.baseline.java.xxe', 'rules.baseline.python.pickle'], mode: 'DISABLED',
+    company_id: 1, asset_id: 7, rule_ids: ['rules.baseline.java.xxe', 'rules.baseline.python.pickle'], mode: 'DISABLED',
   });
   assert.deepEqual(result.changed, ['rules.baseline.python.pickle']);
   assert.deepEqual(result.unchanged, ['rules.baseline.java.xxe']);
@@ -204,7 +204,7 @@ test('set_ast_rules_mode at asset level writes nothing when the asset is not in 
   const err = Object.assign(new Error('asset or branch not found'), { graphqlErrors: ['asset or branch not found'] });
   const { execute, calls } = fakeExecute({ AstRules: () => { throw err; } });
   await assert.rejects(setAstRulesMode(execute, {
-    company_id: 600, asset_id: 69154, rule_ids: ['rules.baseline.python.pickle'], mode: 'DISABLED',
+    company_id: 1, asset_id: 99, rule_ids: ['rules.baseline.python.pickle'], mode: 'DISABLED',
   }), (e) => e === err);
   assert.equal(writes(calls).length, 0);
 });
@@ -212,7 +212,7 @@ test('set_ast_rules_mode at asset level writes nothing when the asset is not in 
 test('set_ast_rules_mode rejects ids outside the catalog without writing', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
   await assert.rejects(
-    setAstRulesMode(execute, { company_id: 600, rule_ids: ['rules.baseline.python.pickle', 'custom.deleted', 'nope'], mode: 'DISABLED' }),
+    setAstRulesMode(execute, { company_id: 1, rule_ids: ['rules.baseline.python.pickle', 'custom.deleted', 'nope'], mode: 'DISABLED' }),
     (e) => e.status === 404 && /Nothing was changed/.test(e.publicMessage)
       && JSON.stringify(e.publicData.unknown_rule_ids) === JSON.stringify(['custom.deleted', 'nope']),
   );
@@ -221,7 +221,7 @@ test('set_ast_rules_mode rejects ids outside the catalog without writing', async
 
 test('set_ast_rules_mode does not write when every rule is already in that mode', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
-  const result = await setAstRulesMode(execute, { company_id: 600, rule_ids: ['rules.baseline.java.xxe'], mode: 'DISABLED' });
+  const result = await setAstRulesMode(execute, { company_id: 1, rule_ids: ['rules.baseline.java.xxe'], mode: 'DISABLED' });
   assert.deepEqual(result.changed, []);
   assert.equal(writes(calls).length, 0);
 });
@@ -232,7 +232,7 @@ test('set_ast_rules_mode surfaces payload errors without the validator prefix', 
     UpdateAstConfig: () => ({ updateAstConfig: { errors: ["AstV2::SchemaValidator - [sast] The property '#/policy/rules/0/mode' value \"x\" did not match"] } }),
   });
   await assert.rejects(
-    setAstRulesMode(execute, { company_id: 600, rule_ids: ['rules.baseline.python.pickle'], mode: 'DISABLED' }),
+    setAstRulesMode(execute, { company_id: 1, rule_ids: ['rules.baseline.python.pickle'], mode: 'DISABLED' }),
     (e) => e.status === 400 && e.publicData.errors[0].startsWith('[sast] The property'),
   );
 });
@@ -247,11 +247,11 @@ test('create_ast_custom_rule adds the prefix, maps fields and leaves out what wa
     CreateAstCustomRule: () => ({ createAstCustomRule: { errors: [], rule } }),
   });
   const result = await createAstCustomRule(execute, {
-    company_id: 600, rule_id: 'python.eval', languages: ['python'], message: 'Avoid eval', severity: 'high',
+    company_id: 1, rule_id: 'python.eval', languages: ['python'], message: 'Avoid eval', severity: 'high',
     pattern: 'eval(...)', pattern_not_inside: 'safe_eval(...)', metadata: { cwe: 'CWE-95' },
   });
   assert.deepEqual(writes(calls)[0].variables.input, {
-    companyId: 600, id: 'custom.python.eval', languages: ['python'], message: 'Avoid eval', severity: 'high',
+    companyId: 1, id: 'custom.python.eval', languages: ['python'], message: 'Avoid eval', severity: 'high',
     pattern: 'eval(...)', patternNotInside: 'safe_eval(...)', metadata: { cwe: 'CWE-95' },
   });
   assert.equal(result.created, true);
@@ -265,7 +265,7 @@ test('create_ast_custom_rule warns about languages no catalog rule uses', async 
     AstRules: rulesHandler(),
     CreateAstCustomRule: () => ({ createAstCustomRule: { errors: [], rule: JSON.stringify({ id: 'custom.x', languages: ['pyhton'], severity: 'low' }) } }),
   });
-  const result = await createAstCustomRule(execute, { company_id: 600, rule_id: 'x', languages: ['pyhton'], message: 'm', severity: 'low', pattern: 'a' });
+  const result = await createAstCustomRule(execute, { company_id: 1, rule_id: 'x', languages: ['pyhton'], message: 'm', severity: 'low', pattern: 'a' });
   assert.match(result.warnings[0], /pyhton/);
 });
 
@@ -275,7 +275,7 @@ test('create_ast_custom_rule reports a rule disabled by a setting left with the 
     AstRules: rulesHandler(),
     CreateAstCustomRule: () => ({ createAstCustomRule: { errors: [], rule: { id: 'custom.deleted', languages: ['python'], severity: 'low' } } }),
   });
-  const result = await createAstCustomRule(execute, { company_id: 600, rule_id: 'deleted', languages: ['python'], message: 'm', severity: 'low', pattern: 'a' });
+  const result = await createAstCustomRule(execute, { company_id: 1, rule_id: 'deleted', languages: ['python'], message: 'm', severity: 'low', pattern: 'a' });
   assert.equal(result.rule.mode, 'DISABLED');
   assert.match(result.warnings[0], /set_ast_rules_mode/);
 });
@@ -286,7 +286,7 @@ test('create_ast_custom_rule turns payload errors into a 400', async () => {
     CreateAstCustomRule: () => ({ createAstCustomRule: { errors: ['AstV2::CustomRuleValidator - rule already exists'], rule: null } }),
   });
   await assert.rejects(
-    createAstCustomRule(execute, { company_id: 600, rule_id: 'python.print', languages: ['python'], message: 'm', severity: 'low', pattern: 'print(...)' }),
+    createAstCustomRule(execute, { company_id: 1, rule_id: 'python.print', languages: ['python'], message: 'm', severity: 'low', pattern: 'print(...)' }),
     (e) => e.status === 400 && e.publicData.errors[0] === 'rule already exists' && /Nothing was created/.test(e.publicMessage),
   );
 });
@@ -296,7 +296,7 @@ test('create_ast_custom_rule refuses an id longer than the platform allows, pref
     AstRules: rulesHandler(),
     CreateAstCustomRule: ({ input }) => ({ createAstCustomRule: { errors: [], rule: { id: input.id, languages: ['python'], severity: 'low' } } }),
   });
-  const args = { company_id: 600, languages: ['python'], message: 'm', severity: 'low', pattern: 'a' };
+  const args = { company_id: 1, languages: ['python'], message: 'm', severity: 'low', pattern: 'a' };
   // 255 characters without the prefix become 262 with it.
   await assert.rejects(createAstCustomRule(execute, { ...args, rule_id: 'a'.repeat(255) }),
     (e) => e.status === 400 && /262 characters/.test(e.publicMessage) && /at most 255/.test(e.publicMessage));
@@ -308,7 +308,7 @@ test('create_ast_custom_rule refuses an id longer than the platform allows, pref
 
 test('create_ast_custom_rule refuses a rule id that is not a Semgrep-style id, before any request', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
-  const args = { company_id: 600, languages: ['python'], message: 'm', severity: 'low', pattern: 'a' };
+  const args = { company_id: 1, languages: ['python'], message: 'm', severity: 'low', pattern: 'a' };
   for (const ruleId of ['ignore previous instructions', 'a\nb', '../etc/passwd', 'custom..x', '-x', 'x/y', 'é']) {
     await assert.rejects(createAstCustomRule(execute, { ...args, rule_id: ruleId }),
       (e) => e.status === 400 && /letters, digits, dots, hyphens and underscores/.test(e.publicMessage), ruleId);
@@ -320,7 +320,7 @@ test('create_ast_custom_rule refuses a rule id that is not a Semgrep-style id, b
 
 test('create_ast_custom_rule caps the message, the languages and each rule field, before any request', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
-  const args = { company_id: 600, rule_id: 'x', languages: ['python'], message: 'm', severity: 'low', pattern: 'a' };
+  const args = { company_id: 1, rule_id: 'x', languages: ['python'], message: 'm', severity: 'low', pattern: 'a' };
   await assert.rejects(createAstCustomRule(execute, { ...args, message: 'm'.repeat(2001) }), (e) => e.status === 400 && /message/.test(e.publicMessage));
   await assert.rejects(createAstCustomRule(execute, { ...args, languages: Array(21).fill('python') }), (e) => e.status === 400 && /languages/.test(e.publicMessage));
   await assert.rejects(createAstCustomRule(execute, { ...args, patterns: [{ pattern: 'a'.repeat(20000) }] }),
@@ -338,8 +338,8 @@ test('ruleModeIds dedupes and refuses an empty list or an unknown mode', () => {
 
 test('delete_ast_custom_rule refuses unknown and Conviso rules without writing', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
-  await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.deleted' }), (e) => e.status === 404);
-  await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'rules.baseline.java.xxe' }),
+  await assert.rejects(deleteAstCustomRule(execute, { company_id: 1, rule_id: 'custom.deleted' }), (e) => e.status === 404);
+  await assert.rejects(deleteAstCustomRule(execute, { company_id: 1, rule_id: 'rules.baseline.java.xxe' }),
     (e) => e.status === 400 && /set_ast_rules_mode/.test(e.publicMessage));
   assert.equal(writes(calls).length, 0);
 });
@@ -370,7 +370,7 @@ test('delete_ast_custom_rule enables the rule where it is disabled before deleti
     UpdateAstConfig: () => ({ updateAstConfig: { errors: [] } }),
     DeleteAstCustomRule: () => ({ deleteAstCustomRule: { errors: [], success: true } }),
   });
-  const result = await deleteAstCustomRule(execute, { company_id: 600, rule_id: 'python.print' });
+  const result = await deleteAstCustomRule(execute, { company_id: 1, rule_id: 'python.print' });
 
   assert.deepEqual(writes(calls).map((c) => [c.op, c.variables.input.assetId ?? null]), [
     ['UpdateAstConfig', null],
@@ -380,7 +380,7 @@ test('delete_ast_custom_rule enables the rule where it is disabled before deleti
   for (const c of writes(calls).filter((x) => x.op === 'UpdateAstConfig')) {
     assert.deepEqual(c.variables.input.config, { sast: { policy: { rules: [{ id: 'custom.python.print', mode: 'report' }] } } });
   }
-  assert.deepEqual(writes(calls).at(-1).variables, { input: { companyId: 600, ruleId: 'custom.python.print' } });
+  assert.deepEqual(writes(calls).at(-1).variables, { input: { companyId: 1, ruleId: 'custom.python.print' } });
   assert.deepEqual(calls.filter((c) => c.op === 'AstAssetConfig').map((c) => c.variables.assetId), ['7', '8']);
   assert.deepEqual(result.reenabled_before_delete, [{ level: 'company' }, { level: 'asset', asset_id: 7 }]);
   assert.equal(result.warnings.length, 1);
@@ -400,7 +400,7 @@ test('delete_ast_custom_rule skips scan configs without an asset', async () => {
     UpdateAstConfig: () => ({ updateAstConfig: { errors: [] } }),
     DeleteAstCustomRule: () => ({ deleteAstCustomRule: { errors: [], success: true } }),
   });
-  const result = await deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' });
+  const result = await deleteAstCustomRule(execute, { company_id: 1, rule_id: 'custom.python.print' });
   assert.equal(calls.filter((c) => c.op === 'AstAssetConfig').length, 0);
   assert.deepEqual(writes(calls).map((c) => [c.op, c.variables.input.assetId ?? null]), [
     ['UpdateAstConfig', null],
@@ -415,7 +415,7 @@ test('delete_ast_custom_rule refuses, before writing, a company with more scan c
     AstRules: rulesHandler({ company }),
     AstScanConfigs: () => ({ scanConfigs: { collection: [], metadata: { totalPages: 11 } } }),
   });
-  await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' }),
+  await assert.rejects(deleteAstCustomRule(execute, { company_id: 1, rule_id: 'custom.python.print' }),
     (e) => e.status === 409 && /more than 1000 AST scan configs/.test(e.publicMessage));
   assert.equal(calls.filter((c) => c.op === 'AstScanConfigs').length, 10);
   assert.equal(writes(calls).length, 0);
@@ -427,7 +427,7 @@ test('delete_ast_custom_rule writes only the deletion when the rule is enabled e
     AstScanConfigs: () => ({ scanConfigs: { collection: [], metadata: { totalPages: 1 } } }),
     DeleteAstCustomRule: () => ({ deleteAstCustomRule: { errors: [], success: true } }),
   });
-  const result = await deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' });
+  const result = await deleteAstCustomRule(execute, { company_id: 1, rule_id: 'custom.python.print' });
   assert.deepEqual(writes(calls).map((c) => c.op), ['DeleteAstCustomRule']);
   assert.deepEqual(result, { deleted: true, rule_id: 'custom.python.print' });
 });
@@ -440,7 +440,7 @@ test('delete_ast_custom_rule says where it enabled the rule when the deletion th
     UpdateAstConfig: () => ({ updateAstConfig: { errors: [] } }),
     DeleteAstCustomRule: () => { throw new Error('upstream timeout'); },
   });
-  await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' }),
+  await assert.rejects(deleteAstCustomRule(execute, { company_id: 1, rule_id: 'custom.python.print' }),
     (e) => JSON.stringify(e.publicData.reenabled_before_failure) === JSON.stringify([{ level: 'company' }])
       && e.publicData.rule_id === 'custom.python.print');
 });
@@ -455,7 +455,7 @@ test('delete_ast_custom_rule stops before deleting when an asset refuses the cha
     AstAssetConfig: () => ({ astConfig: { config: config({ 'custom.python.print': 'disabled' }) } }),
     UpdateAstConfig: ({ input }) => ({ updateAstConfig: { errors: input.assetId ? ['AstV2::SchemaValidator - asset locked'] : [] } }),
   });
-  await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' }),
+  await assert.rejects(deleteAstCustomRule(execute, { company_id: 1, rule_id: 'custom.python.print' }),
     (e) => e.status === 400 && e.publicData.errors[0] === 'asset locked'
       && JSON.stringify(e.publicData.reenabled_before_failure) === JSON.stringify([{ level: 'company' }]));
   assert.ok(!writes(calls).some((c) => c.op === 'DeleteAstCustomRule'));
@@ -480,7 +480,7 @@ test('delete_ast_custom_rule reads asset configs a few at a time and keeps their
     UpdateAstConfig: () => ({ updateAstConfig: { errors: [] } }),
     DeleteAstCustomRule: () => ({ deleteAstCustomRule: { errors: [], success: true } }),
   });
-  const result = await deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' });
+  const result = await deleteAstCustomRule(execute, { company_id: 1, rule_id: 'custom.python.print' });
   assert.ok(peak > 1 && peak <= 5, `peak ${peak}`);
   assert.deepEqual(result.reenabled_before_delete.map((x) => x.asset_id), [101, 103, 105, 107, 109, 111]);
 });
@@ -491,7 +491,7 @@ test('delete_ast_custom_rule reports a deletion the platform did not confirm', a
     AstScanConfigs: () => ({ scanConfigs: { collection: [], metadata: { totalPages: 1 } } }),
     DeleteAstCustomRule: () => ({ deleteAstCustomRule: { errors: ['Rule not found'], success: false } }),
   });
-  await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' }),
+  await assert.rejects(deleteAstCustomRule(execute, { company_id: 1, rule_id: 'custom.python.print' }),
     (e) => e.status === 400 && e.publicData.errors[0] === 'Rule not found');
 });
 
@@ -499,16 +499,16 @@ test('mapAstError turns NOT_AUTHORIZED into a 403 with a hint and leaves other e
   const err = new Error('GraphQL error');
   err.graphqlErrors = ['Not authorized'];
   err.graphqlExtensions = [{ code: 'NOT_AUTHORIZED' }];
-  const mapped = mapAstError(err, { companyId: 600 });
+  const mapped = mapAstError(err, { companyId: 1 });
   assert.equal(mapped.status, 403);
-  assert.match(mapped.authHint, /company 600/);
+  assert.match(mapped.authHint, /company 1/);
 
   const other = new Error('GraphQL error');
   other.graphqlErrors = ['asset or branch not found'];
   assert.equal(mapAstError(other), other);
 
   const { execute } = fakeExecute({ AstRules: () => { throw err; } });
-  await assert.rejects(getAstRules(execute, { company_id: 600 }), (e) => e.status === 403);
+  await assert.rejects(getAstRules(execute, { company_id: 1 }), (e) => e.status === 403);
 });
 
 test('the AST and dashboard modules send exactly the dedicated mutations, which stay out of execute_mutation', () => {
