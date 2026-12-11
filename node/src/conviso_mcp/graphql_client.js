@@ -11,6 +11,12 @@ import {
   listCustomDashboards,
   updateCustomDashboard,
 } from './custom_dashboards.js';
+import {
+  createAstCustomRule,
+  deleteAstCustomRule,
+  getAstRules,
+  setAstRulesMode,
+} from './ast_rules.js';
 
 /** Drop only undefined/null keys, keeping false/0/'' so intentional values survive. */
 function compact(obj) {
@@ -1172,6 +1178,23 @@ class GraphQLClient {
 
   async update_custom_dashboard(args = {}) {
     return updateCustomDashboard((q, v) => this.execute(q, v), args, { appUrl: this.appUrl });
+  }
+
+  // --- Conviso AST rules (logic in ast_rules.js) ---------------------------
+  async get_ast_rules(args = {}) {
+    return getAstRules((q, v) => this.execute(q, v), args);
+  }
+
+  async set_ast_rules_mode(args = {}) {
+    return setAstRulesMode((q, v) => this.execute(q, v), args);
+  }
+
+  async create_ast_custom_rule(args = {}) {
+    return createAstCustomRule((q, v) => this.execute(q, v), args);
+  }
+
+  async delete_ast_custom_rule(args = {}) {
+    return deleteAstCustomRule((q, v) => this.execute(q, v), args);
   }
 
   async get_applications(company_id, search = null) {
