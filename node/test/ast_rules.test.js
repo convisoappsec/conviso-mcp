@@ -330,6 +330,46 @@ test('create_ast_custom_rule caps the message, the languages and each rule field
   assert.equal(validateCustomRule({ ...args, pattern: 'a'.repeat(19998) }), 'custom.x');
 });
 
+test('create_ast_custom_rule refuses clearly broken detection fields, before any request', async () => {
+  const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
+  const args = { company_id: 1, rule_id: 'x', languages: ['python'], message: 'm', severity: 'low' };
+  const refused = [
+    [{ pattern: 'eval(' }, /^pattern has an unclosed "\("/],
+    [{ pattern: 'foo())' }, /^pattern has an unexpected "\)"/],
+    [{ pattern: 'a[(b])' }, /unexpected "\]"/],
+    [{ pattern: '  ' }, /^pattern must be a non-empty/],
+    [{ pattern: 'eval(...)', pattern_not: 'eval("1"' }, /^pattern_not has an unclosed/],
+    [{ patterns: [] }, /^patterns must be a non-empty list/],
+    [{ patterns: [{ foo: 'bar' }] }, /^patterns\[0\] uses "foo", which is not a Semgrep operator\.$/],
+    [{ patterns: [{ pattern: 'eval(...)' }, { pattern_not: 'eval("1")' }] }, /patterns\[1\] uses "pattern_not".*hyphens: "pattern-not"/],
+    [{ patterns: [{ pattern: 'a', 'pattern-not': 'b' }] }, /exactly one Semgrep operator/],
+    [{ patterns: ['eval(...)'] }, /exactly one Semgrep operator/],
+    [{ pattern_either: [{ patterns: [{ 'pattern-inside': 'def $F(' }] }] }, /^pattern_either\[0\]\.patterns\[0\]\.pattern-inside has an unclosed/],
+  ];
+  for (const [fields, message] of refused) {
+    await assert.rejects(createAstCustomRule(execute, { ...args, ...fields }),
+      (e) => e.status === 400 && message.test(e.publicMessage), JSON.stringify(fields));
+  }
+  assert.equal(calls.length, 0);
+
+  // Valid rules pass: brackets in quotes, an unclosed quote (Rust lifetime), regexes and metavariable operators.
+  for (const fields of [
+    { pattern: 'print(")", $X)' },
+    { pattern: "fn $F<'a>(...) { ... }" },
+    { pattern: 'f(`${a}`)' },
+    { pattern_regex: '([' },
+    { patterns: [
+      { pattern: 'eval($X)' },
+      { 'pattern-not': 'eval("1")' },
+      { 'pattern-either': [{ pattern: 'a(...)' }, { 'pattern-regex': '(b' }] },
+      { 'metavariable-regex': { metavariable: '$X', regex: '(' } },
+      { 'focus-metavariable': '$X' },
+    ] },
+  ]) {
+    assert.equal(validateCustomRule({ ...args, ...fields }), 'custom.x', JSON.stringify(fields));
+  }
+});
+
 test('ruleModeIds dedupes and refuses an empty list or an unknown mode', () => {
   assert.deepEqual(ruleModeIds({ mode: 'DISABLED', rule_ids: [' a ', 'a', 'b'] }), ['a', 'b']);
   assert.throws(() => ruleModeIds({ mode: 'DISABLED', rule_ids: ['  '] }), (e) => e.status === 400);

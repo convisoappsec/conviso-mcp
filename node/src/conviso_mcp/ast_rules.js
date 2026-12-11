@@ -327,7 +327,85 @@ export function newCustomRuleId(ruleId) {
   return id;
 }
 
-/** newCustomRuleId plus the size caps: everything create_ast_custom_rule can check without a request. */
+// The Semgrep operators a `patterns` or `pattern-either` item may use. The platform stores the
+// operator lists as given and checks only pattern-regex, so a misspelled key (pattern_not
+// instead of pattern-not) or a broken pattern would reach the scanner. Only trivial mistakes are
+// caught here; validating the rule itself belongs to the platform.
+const SEMGREP_OPERATORS = new Set([
+  'pattern', 'patterns', 'pattern-either', 'pattern-inside', 'pattern-not', 'pattern-not-inside',
+  'pattern-regex', 'pattern-not-regex', 'metavariable-regex', 'metavariable-pattern',
+  'metavariable-comparison', 'metavariable-type', 'focus-metavariable',
+]);
+// Operators whose value is code in the rule's language (not a regex, not a nested object).
+const CODE_OPERATORS = new Set(['pattern', 'pattern-inside', 'pattern-not', 'pattern-not-inside']);
+const CLOSERS = { ')': '(', ']': '[', '}': '{' };
+
+/**
+ * Where the brackets of a code pattern do not match, or null. Text in quotes is skipped; a quote
+ * that is never closed (a Rust lifetime, a char literal the check cannot tell apart) skips the
+ * check, so it only refuses patterns that are clearly broken.
+ */
+function bracketProblem(code) {
+  const stack = [];
+  let quote = null;
+  for (let i = 0; i < code.length; i += 1) {
+    const c = code[i];
+    if (quote) {
+      if (c === '\\') i += 1;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === '`') {
+      quote = c;
+    } else if (c === '(' || c === '[' || c === '{') {
+      stack.push(c);
+    } else if (CLOSERS[c]) {
+      if (stack.pop() !== CLOSERS[c]) return `an unexpected "${c}"`;
+    }
+  }
+  if (quote) return null;
+  return stack.length ? `an unclosed "${stack.at(-1)}"` : null;
+}
+
+function checkCodePattern(code, where) {
+  if (typeof code !== 'string' || !code.trim()) {
+    throw publicError(400, `${where} must be a non-empty Semgrep pattern.`);
+  }
+  const problem = bracketProblem(code);
+  if (problem) throw publicError(400, `${where} has ${problem}: it is not valid Semgrep pattern syntax.`);
+}
+
+/** An operator list (patterns, pattern-either): one Semgrep operator per item, checked recursively. */
+function checkOperatorList(list, where) {
+  if (!Array.isArray(list) || !list.length) {
+    throw publicError(400, `${where} must be a non-empty list of Semgrep operators.`);
+  }
+  list.forEach((item, i) => {
+    const at = `${where}[${i}]`;
+    const keys = item && typeof item === 'object' && !Array.isArray(item) ? Object.keys(item) : [];
+    if (keys.length !== 1) {
+      throw publicError(400, `${at} must be an object with exactly one Semgrep operator, e.g. {"pattern-not": "..."}.`);
+    }
+    const [key] = keys;
+    if (!SEMGREP_OPERATORS.has(key)) {
+      const hyphenated = key.replace(/_/g, '-');
+      const hint = SEMGREP_OPERATORS.has(hyphenated) ? ` Inside ${where} Semgrep operators use hyphens: "${hyphenated}".` : '';
+      throw publicError(400, `${at} uses "${key}", which is not a Semgrep operator.${hint}`);
+    }
+    if (CODE_OPERATORS.has(key)) checkCodePattern(item[key], `${at}.${key}`);
+    else if (key === 'patterns' || key === 'pattern-either') checkOperatorList(item[key], `${at}.${key}`);
+  });
+}
+
+/** Trivial checks of the detection fields; the platform validates the rule itself. */
+function checkDetection(args) {
+  for (const key of ['pattern', 'pattern_inside', 'pattern_not', 'pattern_not_inside']) {
+    if (args[key] !== undefined) checkCodePattern(args[key], key);
+  }
+  for (const key of ['patterns', 'pattern_either']) {
+    if (args[key] !== undefined) checkOperatorList(args[key], key);
+  }
+}
+
+/** newCustomRuleId, the size caps and the trivial detection checks: everything create_ast_custom_rule can check without a request. */
 export function validateCustomRule(args = {}) {
   const id = newCustomRuleId(args.rule_id);
   if (String(args.message ?? '').length > MAX_RULE_MESSAGE_LENGTH) {
@@ -341,6 +419,7 @@ export function validateCustomRule(args = {}) {
   if (tooBig.length) {
     throw publicError(400, `${tooBig.join(', ')} may have at most ${MAX_RULE_FIELD_LENGTH} characters each (as JSON).`);
   }
+  checkDetection(args);
   return id;
 }
 
