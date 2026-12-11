@@ -334,26 +334,35 @@ export function newCustomRuleId(ruleId) {
 const SEMGREP_OPERATORS = new Set([
   'pattern', 'patterns', 'pattern-either', 'pattern-inside', 'pattern-not', 'pattern-not-inside',
   'pattern-regex', 'pattern-not-regex', 'metavariable-regex', 'metavariable-pattern',
-  'metavariable-comparison', 'metavariable-type', 'focus-metavariable',
+  'metavariable-comparison', 'metavariable-type', 'metavariable-analysis', 'metavariable-name',
+  'focus-metavariable',
 ]);
 // Operators whose value is code in the rule's language (not a regex, not a nested object).
 const CODE_OPERATORS = new Set(['pattern', 'pattern-inside', 'pattern-not', 'pattern-not-inside']);
 const CLOSERS = { ')': '(', ']': '[', '}': '{' };
+// Semgrep languages whose patterns are free text, not code: brackets need not balance there.
+const FREE_TEXT_LANGUAGES = new Set(['generic', 'regex', 'none']);
+// The ways a pattern may be read. A quote or a slash is not a delimiter in every language (a Rust
+// lifetime 'a, a JavaScript regex /[(]/ next to a division), so a pattern is refused only when
+// every reading finds unbalanced brackets.
+const READINGS = [
+  { quotes: '"\'`', slashes: false },
+  { quotes: '"`', slashes: false },
+  { quotes: '"\'`', slashes: true },
+  { quotes: '"`', slashes: true },
+];
 
-/**
- * Where the brackets of a code pattern do not match, or null. Text in quotes is skipped; a quote
- * that is never closed (a Rust lifetime, a char literal the check cannot tell apart) skips the
- * check, so it only refuses patterns that are clearly broken.
- */
-function bracketProblem(code) {
+/** Where the brackets of a code pattern do not match in one reading, or null. */
+function bracketProblem(code, { quotes, slashes }) {
   const stack = [];
   let quote = null;
   for (let i = 0; i < code.length; i += 1) {
     const c = code[i];
-    if (quote) {
-      if (c === '\\') i += 1;
-      else if (c === quote) quote = null;
-    } else if (c === '"' || c === "'" || c === '`') {
+    if (c === '\\') {
+      i += 1; // an escaped character is never a bracket nor a delimiter
+    } else if (quote) {
+      if (c === quote) quote = null;
+    } else if (quotes.includes(c) || (slashes && c === '/')) {
       quote = c;
     } else if (c === '(' || c === '[' || c === '{') {
       stack.push(c);
@@ -361,20 +370,23 @@ function bracketProblem(code) {
       if (stack.pop() !== CLOSERS[c]) return `an unexpected "${c}"`;
     }
   }
-  if (quote) return null;
+  if (quote) return null; // a delimiter that never closes: this reading cannot tell
   return stack.length ? `an unclosed "${stack.at(-1)}"` : null;
 }
 
-function checkCodePattern(code, where) {
+function checkCodePattern(code, where, ctx) {
   if (typeof code !== 'string' || !code.trim()) {
     throw publicError(400, `${where} must be a non-empty Semgrep pattern.`);
   }
-  const problem = bracketProblem(code);
-  if (problem) throw publicError(400, `${where} has ${problem}: it is not valid Semgrep pattern syntax.`);
+  if (!ctx.brackets) return;
+  const problems = READINGS.map((reading) => bracketProblem(code, reading));
+  if (problems.every(Boolean)) {
+    throw publicError(400, `${where} has ${problems[0]}: it is not valid Semgrep pattern syntax. If the pattern is valid, create the rule in the platform instead.`);
+  }
 }
 
 /** An operator list (patterns, pattern-either): one Semgrep operator per item, checked recursively. */
-function checkOperatorList(list, where) {
+function checkOperatorList(list, where, ctx) {
   if (!Array.isArray(list) || !list.length) {
     throw publicError(400, `${where} must be a non-empty list of Semgrep operators.`);
   }
@@ -390,18 +402,21 @@ function checkOperatorList(list, where) {
       const hint = SEMGREP_OPERATORS.has(hyphenated) ? ` Inside ${where} Semgrep operators use hyphens: "${hyphenated}".` : '';
       throw publicError(400, `${at} uses "${key}", which is not a Semgrep operator.${hint}`);
     }
-    if (CODE_OPERATORS.has(key)) checkCodePattern(item[key], `${at}.${key}`);
-    else if (key === 'patterns' || key === 'pattern-either') checkOperatorList(item[key], `${at}.${key}`);
+    if (CODE_OPERATORS.has(key)) checkCodePattern(item[key], `${at}.${key}`, ctx);
+    else if (key === 'patterns' || key === 'pattern-either') checkOperatorList(item[key], `${at}.${key}`, ctx);
   });
 }
 
 /** Trivial checks of the detection fields; the platform validates the rule itself. */
 function checkDetection(args) {
+  const ctx = {
+    brackets: !(args.languages || []).some((l) => FREE_TEXT_LANGUAGES.has(String(l).toLowerCase())),
+  };
   for (const key of ['pattern', 'pattern_inside', 'pattern_not', 'pattern_not_inside']) {
-    if (args[key] !== undefined) checkCodePattern(args[key], key);
+    if (args[key] !== undefined) checkCodePattern(args[key], key, ctx);
   }
   for (const key of ['patterns', 'pattern_either']) {
-    if (args[key] !== undefined) checkOperatorList(args[key], key);
+    if (args[key] !== undefined) checkOperatorList(args[key], key, ctx);
   }
 }
 

@@ -352,10 +352,16 @@ test('create_ast_custom_rule refuses clearly broken detection fields, before any
   }
   assert.equal(calls.length, 0);
 
-  // Valid rules pass: brackets in quotes, an unclosed quote (Rust lifetime), regexes and metavariable operators.
+  // Valid rules pass: brackets in quotes, Rust lifetimes, JavaScript regex literals, escapes,
+  // free-text languages, regexes and metavariable operators.
   for (const fields of [
     { pattern: 'print(")", $X)' },
     { pattern: "fn $F<'a>(...) { ... }" },
+    { languages: ['rust'], pattern: "fn $F<'a>($X: &'a str) -> bool { ... }" },
+    { languages: ['javascript'], pattern: '$S.replace(/\\(/g, $R)' },
+    { languages: ['javascript'], pattern: '$S.match(/[(]/)' },
+    { languages: ['generic'], pattern: 'password = (' },
+    { languages: ['regex'], patterns: [{ pattern: 'secret[' }] },
     { pattern: 'f(`${a}`)' },
     { pattern_regex: '([' },
     { patterns: [
