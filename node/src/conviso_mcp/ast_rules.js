@@ -28,6 +28,15 @@ export const MAX_RULE_ID_LENGTH = 255;
 // finding and come back to the model in get_ast_rules, so free text (spaces, line breaks,
 // sentences) is refused.
 const RULE_ID_BODY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+// Size caps on what create_ast_custom_rule sends. Generous for real Semgrep rules; they keep a
+// caller from storing a huge message or pattern that every finding and scan then carries.
+export const MAX_RULE_MESSAGE_LENGTH = 2000;
+export const MAX_RULE_LANGUAGES = 20;
+export const MAX_RULE_FIELD_LENGTH = 20000; // each detection field, metadata and fix, as JSON
+const RULE_SIZED_FIELDS = [
+  'pattern', 'patterns', 'pattern_either', 'pattern_regex', 'pattern_inside', 'pattern_not',
+  'pattern_not_inside', 'pattern_not_regex', 'metadata', 'fix',
+];
 
 // The platform's values for RULE_MODES.
 const PLATFORM_MODE = { ENABLED: 'report', DISABLED: 'disabled' };
@@ -318,9 +327,26 @@ export function newCustomRuleId(ruleId) {
   return id;
 }
 
+/** newCustomRuleId plus the size caps: everything create_ast_custom_rule can check without a request. */
+export function validateCustomRule(args = {}) {
+  const id = newCustomRuleId(args.rule_id);
+  if (String(args.message ?? '').length > MAX_RULE_MESSAGE_LENGTH) {
+    throw publicError(400, `message may have at most ${MAX_RULE_MESSAGE_LENGTH} characters.`);
+  }
+  if ((args.languages || []).length > MAX_RULE_LANGUAGES) {
+    throw publicError(400, `languages may list at most ${MAX_RULE_LANGUAGES} languages.`);
+  }
+  const tooBig = RULE_SIZED_FIELDS.filter((key) => args[key] !== undefined
+    && JSON.stringify(args[key]).length > MAX_RULE_FIELD_LENGTH);
+  if (tooBig.length) {
+    throw publicError(400, `${tooBig.join(', ')} may have at most ${MAX_RULE_FIELD_LENGTH} characters each (as JSON).`);
+  }
+  return id;
+}
+
 export async function createAstCustomRule(execute, args = {}) {
   const companyId = args.company_id;
-  const id = newCustomRuleId(args.rule_id);
+  const id = validateCustomRule(args);
 
   const input = {
     companyId,

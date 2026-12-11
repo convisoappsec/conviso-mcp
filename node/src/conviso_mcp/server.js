@@ -14,7 +14,7 @@ import { TIMELINE_OBJECT_TYPES } from './timeline.js';
 import { OWNERSHIP_FILTERS, VISUALIZATION_KINDS, WIDGET_SIZES } from './custom_dashboards.js';
 import {
   CUSTOM_RULE_PREFIX, CUSTOM_RULE_SEVERITIES, DEFAULT_RULES_LIMIT, MAX_RULE_ID_LENGTH, MAX_RULES_LIMIT, RULE_MODES,
-  newCustomRuleId, ruleModeIds,
+  MAX_RULE_LANGUAGES, MAX_RULE_MESSAGE_LENGTH, ruleModeIds, validateCustomRule,
 } from './ast_rules.js';
 import pkg from '../../package.json' with { type: 'json' };
 
@@ -903,12 +903,12 @@ function buildServer() {
 
   tool('create_ast_custom_rule', {
     title: 'Create AST Custom Rule',
-    desc: `Create a custom Semgrep rule for Conviso AST at company level. It is enabled and runs from the next scan of every asset that inherits the company SAST settings. Required: company_id, rule_id (stable and descriptive, e.g. python.print-detection: letters, digits, dots, hyphens and underscores; the ${CUSTOM_RULE_PREFIX} prefix is added when missing, every finding shows it, and the platform allows at most ${MAX_RULE_ID_LENGTH} characters with the prefix), languages (Semgrep language names, e.g. python, javascript, java), message (what the finding tells the developer) and severity (${CUSTOM_RULE_SEVERITIES.join(', ')}). Detection: at least one of pattern, patterns, pattern_either or pattern_regex, in Semgrep syntax (patterns and pattern_either take Semgrep operator lists); pattern_inside, pattern_not, pattern_not_inside and pattern_not_regex narrow it. Optional: metadata (e.g. {cwe: "CWE-79"}) and fix. Validation errors from the platform come back in errors.`,
+    desc: `Create a custom Semgrep rule for Conviso AST at company level. It is enabled and runs from the next scan of every asset that inherits the company SAST settings. Required: company_id, rule_id (stable and descriptive, e.g. python.print-detection: letters, digits, dots, hyphens and underscores; the ${CUSTOM_RULE_PREFIX} prefix is added when missing, every finding shows it, and the platform allows at most ${MAX_RULE_ID_LENGTH} characters with the prefix), languages (Semgrep language names, e.g. python, javascript, java), message (what the finding tells the developer) and severity (${CUSTOM_RULE_SEVERITIES.join(', ')}). Detection: at least one of pattern, patterns, pattern_either or pattern_regex, in Semgrep syntax (patterns and pattern_either take Semgrep operator lists); pattern_inside, pattern_not, pattern_not_inside and pattern_not_regex narrow it. Optional: metadata (e.g. {cwe: "CWE-79"}) and fix. Each detection field, metadata and fix may have up to 20000 characters. Validation errors from the platform come back in errors.`,
     schema: z.object({
       company_id: z.number(),
       rule_id: z.string().min(1).max(MAX_RULE_ID_LENGTH),
-      languages: z.array(z.string().min(1)).min(1),
-      message: z.string().min(1),
+      languages: z.array(z.string().min(1).max(50)).min(1).max(MAX_RULE_LANGUAGES),
+      message: z.string().min(1).max(MAX_RULE_MESSAGE_LENGTH),
       severity: z.enum(CUSTOM_RULE_SEVERITIES),
       pattern: z.string().optional(),
       patterns: z.array(z.any()).optional(),
@@ -922,7 +922,7 @@ function buildServer() {
       fix: z.string().optional(),
     }),
     write: true,
-    validate: ({ rule_id }) => newCustomRuleId(rule_id),
+    validate: validateCustomRule,
   }, (a) => gql.create_ast_custom_rule(a));
 
   tool('delete_ast_custom_rule', {

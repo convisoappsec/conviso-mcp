@@ -10,6 +10,7 @@ import {
   getAstRules,
   mapAstError,
   newCustomRuleId,
+  validateCustomRule,
   ruleModeIds,
   setAstRulesMode,
 } from '../src/conviso_mcp/ast_rules.js';
@@ -315,6 +316,18 @@ test('create_ast_custom_rule refuses a rule id that is not a Semgrep-style id, b
   assert.equal(calls.length, 0);
   assert.equal(newCustomRuleId('python.print-detection_v2'), 'custom.python.print-detection_v2');
   assert.equal(newCustomRuleId('custom.Java.XXE'), 'custom.Java.XXE');
+});
+
+test('create_ast_custom_rule caps the message, the languages and each rule field, before any request', async () => {
+  const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
+  const args = { company_id: 600, rule_id: 'x', languages: ['python'], message: 'm', severity: 'low', pattern: 'a' };
+  await assert.rejects(createAstCustomRule(execute, { ...args, message: 'm'.repeat(2001) }), (e) => e.status === 400 && /message/.test(e.publicMessage));
+  await assert.rejects(createAstCustomRule(execute, { ...args, languages: Array(21).fill('python') }), (e) => e.status === 400 && /languages/.test(e.publicMessage));
+  await assert.rejects(createAstCustomRule(execute, { ...args, patterns: [{ pattern: 'a'.repeat(20000) }] }),
+    (e) => e.status === 400 && /^patterns may have at most 20000/.test(e.publicMessage));
+  await assert.rejects(createAstCustomRule(execute, { ...args, metadata: { solution: 's'.repeat(20000) } }), (e) => /metadata/.test(e.publicMessage));
+  assert.equal(calls.length, 0);
+  assert.equal(validateCustomRule({ ...args, pattern: 'a'.repeat(19998) }), 'custom.x');
 });
 
 test('ruleModeIds dedupes and refuses an empty list or an unknown mode', () => {

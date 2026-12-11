@@ -62,3 +62,11 @@ test('set_ast_rules_mode refuses blank rule ids before the write-policy check', 
   assert.equal(result.status, 400);
   assert.match(result.error, /at least one rule id/);
 });
+
+test('create_ast_custom_rule refuses an oversized pattern before the write-policy check', async () => {
+  const result = toolResult(await callTool('create_ast_custom_rule', {
+    company_id: 1, rule_id: 'x', languages: ['python'], message: 'm', severity: 'low', pattern: 'a'.repeat(20001),
+  }));
+  assert.equal(result.status, 400);
+  assert.match(result.error, /pattern may have at most 20000/);
+});
