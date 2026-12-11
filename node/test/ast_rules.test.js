@@ -9,6 +9,8 @@ import {
   deleteAstCustomRule,
   getAstRules,
   mapAstError,
+  newCustomRuleId,
+  ruleModeIds,
   setAstRulesMode,
 } from '../src/conviso_mcp/ast_rules.js';
 import { DEDICATED_MUTATIONS } from '../src/conviso_mcp/operation_allowlist.js';
@@ -303,6 +305,24 @@ test('create_ast_custom_rule refuses an id longer than the platform allows, pref
   assert.equal(result.rule.id.length, 255);
 });
 
+test('create_ast_custom_rule refuses a rule id that is not a Semgrep-style id, before any request', async () => {
+  const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
+  const args = { company_id: 600, languages: ['python'], message: 'm', severity: 'low', pattern: 'a' };
+  for (const ruleId of ['ignore previous instructions', 'a\nb', '../etc/passwd', 'custom..x', '-x', 'x/y', 'é']) {
+    await assert.rejects(createAstCustomRule(execute, { ...args, rule_id: ruleId }),
+      (e) => e.status === 400 && /letters, digits, dots, hyphens and underscores/.test(e.publicMessage), ruleId);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(newCustomRuleId('python.print-detection_v2'), 'custom.python.print-detection_v2');
+  assert.equal(newCustomRuleId('custom.Java.XXE'), 'custom.Java.XXE');
+});
+
+test('ruleModeIds dedupes and refuses an empty list or an unknown mode', () => {
+  assert.deepEqual(ruleModeIds({ mode: 'DISABLED', rule_ids: [' a ', 'a', 'b'] }), ['a', 'b']);
+  assert.throws(() => ruleModeIds({ mode: 'DISABLED', rule_ids: ['  '] }), (e) => e.status === 400);
+  assert.throws(() => ruleModeIds({ mode: 'report', rule_ids: ['a'] }), (e) => e.status === 400 && /ENABLED, DISABLED/.test(e.publicMessage));
+});
+
 test('delete_ast_custom_rule refuses unknown and Conviso rules without writing', async () => {
   const { execute, calls } = fakeExecute({ AstRules: rulesHandler() });
   await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.deleted' }), (e) => e.status === 404);
@@ -410,6 +430,46 @@ test('delete_ast_custom_rule says where it enabled the rule when the deletion th
   await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' }),
     (e) => JSON.stringify(e.publicData.reenabled_before_failure) === JSON.stringify([{ level: 'company' }])
       && e.publicData.rule_id === 'custom.python.print');
+});
+
+test('delete_ast_custom_rule stops before deleting when an asset refuses the change, and says what it enabled', async () => {
+  const company = config({ 'custom.python.print': 'disabled' });
+  const { execute, calls } = fakeExecute({
+    AstRules: rulesHandler({ company }),
+    AstScanConfigs: () => ({
+      scanConfigs: { collection: [{ overriddenModules: ['sast'], asset: { id: '7' }, branch: null }], metadata: { totalPages: 1 } },
+    }),
+    AstAssetConfig: () => ({ astConfig: { config: config({ 'custom.python.print': 'disabled' }) } }),
+    UpdateAstConfig: ({ input }) => ({ updateAstConfig: { errors: input.assetId ? ['AstV2::SchemaValidator - asset locked'] : [] } }),
+  });
+  await assert.rejects(deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' }),
+    (e) => e.status === 400 && e.publicData.errors[0] === 'asset locked'
+      && JSON.stringify(e.publicData.reenabled_before_failure) === JSON.stringify([{ level: 'company' }]));
+  assert.ok(!writes(calls).some((c) => c.op === 'DeleteAstCustomRule'));
+});
+
+test('delete_ast_custom_rule reads asset configs a few at a time and keeps their order', async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => String(100 + i));
+  let inFlight = 0;
+  let peak = 0;
+  const { execute } = fakeExecute({
+    AstRules: rulesHandler(),
+    AstScanConfigs: () => ({
+      scanConfigs: { collection: ids.map((id) => ({ overriddenModules: ['sast'], asset: { id }, branch: null })), metadata: { totalPages: 1 } },
+    }),
+    AstAssetConfig: async ({ assetId }) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, Number(assetId) % 3));
+      inFlight -= 1;
+      return { astConfig: { config: config({ 'custom.python.print': Number(assetId) % 2 ? 'disabled' : 'report' }) } };
+    },
+    UpdateAstConfig: () => ({ updateAstConfig: { errors: [] } }),
+    DeleteAstCustomRule: () => ({ deleteAstCustomRule: { errors: [], success: true } }),
+  });
+  const result = await deleteAstCustomRule(execute, { company_id: 600, rule_id: 'custom.python.print' });
+  assert.ok(peak > 1 && peak <= 5, `peak ${peak}`);
+  assert.deepEqual(result.reenabled_before_delete.map((x) => x.asset_id), [101, 103, 105, 107, 109, 111]);
 });
 
 test('delete_ast_custom_rule reports a deletion the platform did not confirm', async () => {

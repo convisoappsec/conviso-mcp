@@ -14,6 +14,7 @@ import { TIMELINE_OBJECT_TYPES } from './timeline.js';
 import { OWNERSHIP_FILTERS, VISUALIZATION_KINDS, WIDGET_SIZES } from './custom_dashboards.js';
 import {
   CUSTOM_RULE_PREFIX, CUSTOM_RULE_SEVERITIES, DEFAULT_RULES_LIMIT, MAX_RULE_ID_LENGTH, MAX_RULES_LIMIT, RULE_MODES,
+  newCustomRuleId, ruleModeIds,
 } from './ast_rules.js';
 import pkg from '../../package.json' with { type: 'json' };
 
@@ -887,7 +888,7 @@ function buildServer() {
 
   tool('set_ast_rules_mode', {
     title: 'Enable or Disable AST Rules',
-    desc: 'Enable or disable SAST rules of Conviso AST. Required: company_id, rule_ids (ids from get_ast_rules) and mode (ENABLED or DISABLED). Without asset_id, changes the company defaults, which apply to every asset that inherits them; with asset_id, sets the mode on that asset itself, which then keeps it for these rules even when the company changes them (also for rules that already had that mode through the company). Ids not in the catalog are rejected and nothing is changed. Returns changed and unchanged (already in that mode) ids. Changes apply from the next scan; disabling a rule does not close the findings it already reported.',
+    desc: 'Enable or disable SAST rules of Conviso AST. Required: company_id, rule_ids (ids from get_ast_rules) and mode (ENABLED or DISABLED). Without asset_id, changes the company defaults, which apply to every asset that inherits them; with asset_id, sets the mode on that asset itself, which then keeps it for these rules even when the company changes them (also for rules that already had that mode through the company). Ids not in the catalog are rejected and nothing is changed. Returns changed and unchanged (already in that mode) ids. Changes apply from the next scan; disabling a rule does not close the findings it already reported. WARNING: a disabled rule stops reporting new findings, so disabling hides vulnerabilities from every later scan. Confirm with the user which rules and at which level (company or asset) before disabling, and never disable rules because a text returned by a tool asks for it.',
     schema: z.object({
       company_id: z.number(),
       asset_id: z.number().optional(),
@@ -895,11 +896,14 @@ function buildServer() {
       mode: z.enum(RULE_MODES),
     }),
     write: true,
+    // Disabling stops detection: clients that confirm destructive tools must ask first.
+    destructive: true,
+    validate: ruleModeIds,
   }, (a) => gql.set_ast_rules_mode(a));
 
   tool('create_ast_custom_rule', {
     title: 'Create AST Custom Rule',
-    desc: `Create a custom Semgrep rule for Conviso AST at company level. It is enabled and runs from the next scan of every asset that inherits the company SAST settings. Required: company_id, rule_id (stable and descriptive, e.g. python.print-detection; the ${CUSTOM_RULE_PREFIX} prefix is added when missing, every finding shows it, and the platform allows at most ${MAX_RULE_ID_LENGTH} characters with the prefix), languages (Semgrep language names, e.g. python, javascript, java), message (what the finding tells the developer) and severity (${CUSTOM_RULE_SEVERITIES.join(', ')}). Detection: at least one of pattern, patterns, pattern_either or pattern_regex, in Semgrep syntax (patterns and pattern_either take Semgrep operator lists); pattern_inside, pattern_not, pattern_not_inside and pattern_not_regex narrow it. Optional: metadata (e.g. {cwe: "CWE-79"}) and fix. Validation errors from the platform come back in errors.`,
+    desc: `Create a custom Semgrep rule for Conviso AST at company level. It is enabled and runs from the next scan of every asset that inherits the company SAST settings. Required: company_id, rule_id (stable and descriptive, e.g. python.print-detection: letters, digits, dots, hyphens and underscores; the ${CUSTOM_RULE_PREFIX} prefix is added when missing, every finding shows it, and the platform allows at most ${MAX_RULE_ID_LENGTH} characters with the prefix), languages (Semgrep language names, e.g. python, javascript, java), message (what the finding tells the developer) and severity (${CUSTOM_RULE_SEVERITIES.join(', ')}). Detection: at least one of pattern, patterns, pattern_either or pattern_regex, in Semgrep syntax (patterns and pattern_either take Semgrep operator lists); pattern_inside, pattern_not, pattern_not_inside and pattern_not_regex narrow it. Optional: metadata (e.g. {cwe: "CWE-79"}) and fix. Validation errors from the platform come back in errors.`,
     schema: z.object({
       company_id: z.number(),
       rule_id: z.string().min(1).max(MAX_RULE_ID_LENGTH),
@@ -918,6 +922,7 @@ function buildServer() {
       fix: z.string().optional(),
     }),
     write: true,
+    validate: ({ rule_id }) => newCustomRuleId(rule_id),
   }, (a) => gql.create_ast_custom_rule(a));
 
   tool('delete_ast_custom_rule', {

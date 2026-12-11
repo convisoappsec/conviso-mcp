@@ -121,7 +121,7 @@ test('server boots on stdio and lists all tools', async () => {
     assert.ok(users.inputSchema.properties[opt], `get_users missing ${opt}`);
   }
   assert.match(users.description, /requires permission to view users/i);
-  // Conviso AST rules: one read, two writes, and a destructive delete.
+  // Conviso AST rules: one read and three writes, two of them destructive.
   const rules = tools.find((t) => t.name === 'get_ast_rules');
   assert.equal(rules.annotations.readOnlyHint, true);
   assert.deepEqual(rules.inputSchema.required, ['company_id']);
@@ -129,7 +129,9 @@ test('server boots on stdio and lists all tools', async () => {
   assert.equal(rules.inputSchema.properties.limit.maximum, 200);
   const setMode = tools.find((t) => t.name === 'set_ast_rules_mode');
   assert.equal(setMode.annotations.readOnlyHint, false);
-  assert.equal(setMode.annotations.destructiveHint, false);
+  // Disabling a rule stops detection, so clients that confirm destructive tools ask first.
+  assert.equal(setMode.annotations.destructiveHint, true);
+  assert.match(setMode.description, /Confirm with the user/);
   assert.deepEqual(setMode.inputSchema.required, ['company_id', 'rule_ids', 'mode']);
   const createRule = tools.find((t) => t.name === 'create_ast_custom_rule');
   assert.equal(createRule.annotations.readOnlyHint, false);

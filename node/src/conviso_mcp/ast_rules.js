@@ -24,11 +24,16 @@ export const DEFAULT_RULES_LIMIT = 50;
 export const MAX_RULES_LIMIT = 200;
 // Platform limit for a custom rule id, prefix included (AstV2::CustomRuleValidator).
 export const MAX_RULE_ID_LENGTH = 255;
+// What follows the prefix in a new rule id: Semgrep-style ids only. Rule ids show up in every
+// finding and come back to the model in get_ast_rules, so free text (spaces, line breaks,
+// sentences) is refused.
+const RULE_ID_BODY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 // The platform's values for RULE_MODES.
 const PLATFORM_MODE = { ENABLED: 'report', DISABLED: 'disabled' };
 const SCAN_CONFIGS_PER_PAGE = 100; // platform max_limit for paginated collections
 const MAX_SCAN_CONFIG_PAGES = 10;
+const ASSET_READS_IN_PARALLEL = 5;
 
 const NOTES = {
   company: 'Company-level modes apply to every asset that inherits the company SAST settings, from its next scan. An asset that set its own mode for a rule keeps it.',
@@ -130,6 +135,21 @@ function payloadErrors(errors) {
 function rejectOnPayloadErrors(errors, message) {
   const list = payloadErrors(errors);
   if (list.length) throw publicError(400, message, { errors: list });
+}
+
+/** fn over every item, at most `limit` at a time, results in item order. */
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next;
+      next += 1;
+      results[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
 
 async function run(execute, query, variables, context) {
@@ -243,11 +263,17 @@ export async function getAstRules(execute, args = {}) {
   };
 }
 
-export async function setAstRulesMode(execute, args = {}) {
-  const { company_id: companyId, asset_id: assetId = null, mode } = args;
-  if (!RULE_MODES.includes(mode)) throw publicError(400, `mode must be one of ${RULE_MODES.join(', ')}.`);
+/** The distinct rule ids of a set_ast_rules_mode call, or a 400 (also run before the write-policy check). */
+export function ruleModeIds(args = {}) {
+  if (!RULE_MODES.includes(args.mode)) throw publicError(400, `mode must be one of ${RULE_MODES.join(', ')}.`);
   const ids = [...new Set((args.rule_ids || []).map((id) => String(id).trim()).filter(Boolean))];
   if (!ids.length) throw publicError(400, 'rule_ids must list at least one rule id.');
+  return ids;
+}
+
+export async function setAstRulesMode(execute, args = {}) {
+  const { company_id: companyId, asset_id: assetId = null, mode } = args;
+  const ids = ruleModeIds(args);
 
   const rules = new Map((await loadRuleState(execute, companyId, assetId)).map((r) => [r.id, r]));
   const unknown = ids.filter((id) => !rules.has(id));
@@ -276,13 +302,25 @@ export async function setAstRulesMode(execute, args = {}) {
   return { level: levelOf(assetId), mode, changed, unchanged, notes };
 }
 
-export async function createAstCustomRule(execute, args = {}) {
-  const companyId = args.company_id;
-  const id = customRuleId(args.rule_id);
+/**
+ * The id a new custom rule gets, or a 400. Needs no request, so the tool also runs it before
+ * the write-policy check (server.js validate).
+ */
+export function newCustomRuleId(ruleId) {
+  const id = customRuleId(ruleId);
   if (id === CUSTOM_RULE_PREFIX) throw publicError(400, 'rule_id is required.');
   if (id.length > MAX_RULE_ID_LENGTH) {
     throw publicError(400, `rule_id has ${id.length} characters with the ${CUSTOM_RULE_PREFIX} prefix; the platform allows at most ${MAX_RULE_ID_LENGTH}.`);
   }
+  if (!RULE_ID_BODY.test(id.slice(CUSTOM_RULE_PREFIX.length))) {
+    throw publicError(400, `rule_id may use only letters, digits, dots, hyphens and underscores, starting with a letter or digit after the ${CUSTOM_RULE_PREFIX} prefix, e.g. python.print-detection.`);
+  }
+  return id;
+}
+
+export async function createAstCustomRule(execute, args = {}) {
+  const companyId = args.company_id;
+  const id = newCustomRuleId(args.rule_id);
 
   const input = {
     companyId,
@@ -402,10 +440,18 @@ export async function deleteAstCustomRule(execute, args = {}) {
     for (const { assetId, branchId } of overrides) {
       if (branchId != null) {
         warnings.push(`Asset ${assetId} has a branch profile (branch ${branchId}) with its own SAST settings. If it disabled this rule, that setting stays and applies again to a future rule with the same id.`);
-        continue;
       }
+    }
+    // An asset config comes merged with the company's, so it is read after the company write:
+    // an asset that only inherited "disabled" then reads "report" and is left alone. Reads run a
+    // few at a time so a company with many assets does not outlast the client's timeout.
+    const assetIds = overrides.filter((o) => o.branchId == null).map((o) => o.assetId);
+    const assetModes = await mapLimit(assetIds, ASSET_READS_IN_PARALLEL, async (assetId) => {
       const data = await run(execute, ASSET_RULE_MODE_QUERY, { companyId, assetId }, { companyId });
-      if (modesOf(data?.astConfig?.config).get(id) === PLATFORM_MODE.DISABLED) {
+      return modesOf(data?.astConfig?.config).get(id);
+    });
+    for (const [i, assetId] of assetIds.entries()) {
+      if (assetModes[i] === PLATFORM_MODE.DISABLED) {
         await reenable(assetId);
         reenabled.push({ level: 'asset', asset_id: Number(assetId) });
       }
