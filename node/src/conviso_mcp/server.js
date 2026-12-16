@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import 'dotenv/config';
 import http from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -10,14 +9,31 @@ import { z } from 'zod';
 import { ASSET_TYPES, GraphQLClient, assertAssetTypeChosen, buildCreateAssetInput } from './graphql_client.js';
 import { listMutations, describeMutation, buildMutationQuery } from './mutations.js';
 import { executeMutationNeedsPolicy } from './operation_allowlist.js';
+import { credentialsFromRequest, hostOrOriginError, sessionAuthAllowed } from './http_auth.js';
+import { isLoopbackBind, loadDotenv, platformBaseUrl } from './settings.js';
 import { TIMELINE_OBJECT_TYPES } from './timeline.js';
 import { OWNERSHIP_FILTERS, VISUALIZATION_KINDS, WIDGET_SIZES } from './custom_dashboards.js';
 import pkg from '../../package.json' with { type: 'json' };
 
 console.error('[+] Starting Conviso MCP Server (MCP SDK)');
 
-const BASE_URL = 'https://app.convisoappsec.com';
-const gql = new GraphQLClient(`${BASE_URL}/graphql`, process.env.CONVISO_API_KEY || '');
+// Only the API key (and the attachment limit) may come from a .env; see settings.js.
+const ignoredDotenv = loadDotenv();
+if (ignoredDotenv.length) {
+  console.error(`[!] Ignoring ${ignoredDotenv.join(', ')} from .env: set them in the environment the server is started with.`);
+}
+
+// Which Conviso Platform the tools read and write, and the base of the links they return.
+// Production unless set, which is what the store installs get; the chat's sidecar points it
+// at its own environment.
+let BASE_URL;
+try {
+  BASE_URL = platformBaseUrl(process.env.CONVISO_BASE_URL);
+} catch (err) {
+  console.error(`[!] ${err.message}`);
+  process.exit(1);
+}
+const GRAPHQL_URL = `${BASE_URL}/graphql`;
 
 function sanitizeError(err, message = 'Request failed') {
   const error_id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -115,8 +131,13 @@ const DASHBOARD_FIELDS = {
  * Build a fresh McpServer with all tools registered. stdio mode uses one instance for the
  * whole session; HTTP mode builds one per request (the SDK's stateless pattern — reusing a
  * single instance across concurrent transports leaks state between requests).
+ *
+ * credentials: whose identity every tool call carries to the Platform — the API key from
+ * the environment on stdio, or what the HTTP request presented (see http_auth.js).
  */
-function buildServer() {
+function buildServer(credentials) {
+  const gql = new GraphQLClient(GRAPHQL_URL, credentials, { appUrl: BASE_URL });
+
   const server = new McpServer({
     name: pkg.name || 'conviso-mcp',
     version: pkg.version || '0.12.0',
@@ -162,7 +183,7 @@ function buildServer() {
 
   tool('get_companies', {
     title: 'List Companies',
-    desc: 'List companies accessible with the API key. search = name contains; label_eq = exact name match.',
+    desc: 'List the companies the authenticated user (API key or Platform session) can access. search = name contains; label_eq = exact name match.',
     schema: z.object({
       page: z.number().optional(),
       limit: z.number().optional(),
@@ -537,7 +558,7 @@ function buildServer() {
     title: 'List Users',
     desc: 'List the users who have access to a company (paginated, default 25/page, max 100/page). Returns id, name, email, direct access profile, teams (with the profiles each team grants), blocked/inactive status, kind, and timestamps. '
       + 'A null direct profile does not mean "no access": the user may get access only through a team profile. '
-      + 'Requires permission to view users in the company. Without it the Platform returns no users or only the API key\'s own user (also for searches), and the result carries a `warning` field: do not report that as the company\'s user list. '
+      + 'Requires permission to view users in the company. Without it the Platform returns no users or only the caller\'s own user (also for searches), and the result carries a `warning` field: do not report that as the company\'s user list. '
       + 'Optional: search (name/email substring), active_only (exclude blocked/inactive users).',
     schema: z.object({
       company_id: z.number(),
@@ -817,7 +838,7 @@ function buildServer() {
 
   tool('get_custom_dashboards', {
     title: 'List Custom Dashboards',
-    desc: `List the Metrics Studio custom dashboards of a company that the API key user can open: id, name, widget_count, lock_version, access_role, can_edit, url. ownership: ${OWNERSHIP_FILTERS.join(', ')} (default OWNED). Optional: search (name), page, limit (default 25).`,
+    desc: `List the Metrics Studio custom dashboards of a company that the authenticated user can open: id, name, widget_count, lock_version, access_role, can_edit, url. ownership: ${OWNERSHIP_FILTERS.join(', ')} (default OWNED). Optional: search (name), page, limit (default 25).`,
     schema: z.object({
       company_id: z.number(),
       search: z.string().optional(),
@@ -835,7 +856,7 @@ function buildServer() {
 
   tool('create_custom_dashboard', {
     title: 'Create Custom Dashboard',
-    desc: 'Create a Metrics Studio custom dashboard from what the customer wants to see. Workflow: (1) get_custom_dashboard_catalog(company_id); (2) turn each thing the customer asked for into one widget, using only the metrics, filters, groupBy lists and visualization kinds the catalog allows for that metric; (3) call with dry_run=true to validate and compute every widget without saving, and check that each one answers the request; (4) call again without dry_run to save. Widget: title, metric, visualization, and optionally groupBy, filters, filterMode, parameters, limit, orderBy, timeRange, recordList, size (SMALL 3x2, MEDIUM 4x3, HALF 6x4, WIDE 8x4, FULL 12x4 on a 12-column grid; default SMALL for NUMBER, FULL for RECORD_LIST, HALF otherwise). Widgets are placed left to right in the order given, so put the headline numbers first; keys, time basis and layout are filled in. Max 12 widgets. A validation error returns validation_errors located per widget (JSON path, code, message): fix those widgets and retry. The dashboard is private to the API key user. Returns id, lock_version and url.',
+    desc: 'Create a Metrics Studio custom dashboard from what the customer wants to see. Workflow: (1) get_custom_dashboard_catalog(company_id); (2) turn each thing the customer asked for into one widget, using only the metrics, filters, groupBy lists and visualization kinds the catalog allows for that metric; (3) call with dry_run=true to validate and compute every widget without saving, and check that each one answers the request; (4) call again without dry_run to save. Widget: title, metric, visualization, and optionally groupBy, filters, filterMode, parameters, limit, orderBy, timeRange, recordList, size (SMALL 3x2, MEDIUM 4x3, HALF 6x4, WIDE 8x4, FULL 12x4 on a 12-column grid; default SMALL for NUMBER, FULL for RECORD_LIST, HALF otherwise). Widgets are placed left to right in the order given, so put the headline numbers first; keys, time basis and layout are filled in. Max 12 widgets. A validation error returns validation_errors located per widget (JSON path, code, message): fix those widgets and retry. The dashboard is private to the authenticated user. Returns id, lock_version and url.',
     schema: z.object({
       company_id: z.number(),
       name: z.string().min(1).max(120),
@@ -870,30 +891,94 @@ function buildServer() {
  */
 
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : null;
+// The bind address. Not the generic HOST, which shells and CI often export with the
+// machine's name. Unset, the server listens on every interface, IPv4 and IPv6, as it always
+// has. The chat's sidecar sets 127.0.0.1 so only the pod it shares can reach it.
+const HOST = (process.env.CONVISO_MCP_HOST || '').trim() || undefined;
+const LOOPBACK_BIND = isLoopbackBind(HOST);
+// The documented MCP endpoint. Any other path is served the same way, as it always was, so
+// a client or proxy that adds a trailing slash or a prefix keeps working.
+const MCP_PATH = '/mcp';
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+}
+
+function sendRpcError(res, status, message, code = -32001) {
+  sendJson(res, status, { jsonrpc: '2.0', error: { code, message }, id: null });
+}
 
 if (PORT) {
+  // A session is a whole browser login. A server that takes them must say where it
+  // listens, so a manifest that lost its bind address fails to start instead of
+  // accepting sessions on every interface.
+  if (sessionAuthAllowed() && !HOST) {
+    console.error('[!] CONVISO_MCP_ALLOW_SESSION_AUTH requires CONVISO_MCP_HOST (127.0.0.1 for a sidecar).');
+    process.exit(1);
+  }
+
   const httpServer = http.createServer(async (req, res) => {
-    if (req.method !== 'POST' && req.method !== 'GET' && req.method !== 'DELETE') {
-      res.writeHead(405).end();
-      return;
+    const path = (req.url || '/').split('?')[0];
+
+    // Liveness/readiness for the container probes. Says nothing about the Platform.
+    if (path === '/healthz') {
+      if (req.method !== 'GET') return res.writeHead(405).end();
+      return sendJson(res, 200, { status: 'ok', version: pkg.version });
     }
+
+    // Stateless server: every request carries its own initialize/tools call, so there is no
+    // session to resume (GET) or end (DELETE).
+    if (req.method !== 'POST') {
+      return res.writeHead(405, { Allow: 'POST' }).end();
+    }
+
+    const refused = hostOrOriginError(req.headers, { loopbackBind: LOOPBACK_BIND });
+    if (refused) return sendRpcError(res, refused.status, refused.message);
+
+    const { credentials, error } = credentialsFromRequest(req.headers);
+    if (error) return sendRpcError(res, error.status, error.message);
+
     // Stateless HTTP: a fresh server + transport per request (SDK pattern). Reusing one
-    // McpServer across concurrent transports leaks state between requests.
-    const server = buildServer();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    // McpServer across concurrent transports leaks state between requests — and here each
+    // request may also carry a different user's credentials.
+    let server;
+    let transport;
     res.on('close', () => {
-      transport.close();
-      server.close();
+      transport?.close();
+      server?.close();
     });
-    await server.connect(transport);
-    await transport.handleRequest(req, res);
+    // Everything inside the try: this handler is async, and an exception that escaped it
+    // would be an unhandled rejection, which ends the process and every user's call with it.
+    try {
+      server = buildServer(credentials);
+      transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        // One JSON response per request instead of an SSE stream: the server sends no
+        // notifications, and a plain JSON body is simpler for every client to read.
+        enableJsonResponse: true,
+      });
+      await server.connect(transport);
+      await transport.handleRequest(req, res);
+    } catch (err) {
+      console.error('[http_error]', { name: err?.name, message: err?.message?.slice(0, 200) });
+      if (!res.headersSent) sendRpcError(res, 500, 'Internal server error', -32603);
+    }
   });
 
-  httpServer.listen(PORT, () => {
-    console.error(`Conviso MCP Server running on HTTP port ${PORT}`);
+  httpServer.on('error', (err) => {
+    console.error(`[!] Could not listen on ${HOST ?? 'every interface'}, port ${PORT}: ${err.code || err.message}`);
+    process.exit(1);
   });
+
+  const onListening = () => {
+    const { address } = httpServer.address();
+    const shown = address.includes(':') ? `[${address}]` : address;
+    console.error(`Conviso MCP Server running on HTTP ${shown}:${PORT}${MCP_PATH} (platform ${BASE_URL}, session auth ${sessionAuthAllowed() ? 'on' : 'off'})`);
+  };
+  if (HOST) httpServer.listen(PORT, HOST, onListening);
+  else httpServer.listen(PORT, onListening);
 } else {
-  const server = buildServer();
+  const server = buildServer({ apiKey: process.env.CONVISO_API_KEY || '' });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error('Conviso MCP Server running on stdio');

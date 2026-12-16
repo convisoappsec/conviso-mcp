@@ -236,20 +236,17 @@ async function run(execute, query, variables, context) {
 
 // --- Catalog --------------------------------------------------------------------
 
-const catalogCache = new Map();
-
-export function clearCatalogCache() {
-  catalogCache.clear();
-}
-
-export async function fetchCatalog(execute, companyId, { now = Date.now() } = {}) {
+// cache: a Map owned by one caller's GraphQLClient. There is no module-wide cache: in HTTP
+// mode one process serves many users, and a catalog fetched with one user's credentials
+// must not answer another user's call without the Platform checking their permission.
+export async function fetchCatalog(execute, companyId, { cache = null, now = Date.now() } = {}) {
   const cacheKey = String(companyId);
-  const hit = catalogCache.get(cacheKey);
+  const hit = cache?.get(cacheKey);
   if (hit && now - hit.at < CATALOG_TTL_MS) return hit.catalog;
   const data = await run(execute, CATALOG_QUERY, { companyId }, { companyId });
   const catalog = data?.customDashboardMetricCatalog;
   if (!catalog) throw publicError(502, 'The platform did not return the Metrics Studio catalog.');
-  catalogCache.set(cacheKey, { at: now, catalog });
+  cache?.set(cacheKey, { at: now, catalog });
   return catalog;
 }
 
@@ -682,8 +679,8 @@ export async function previewDefinition(execute, companyId, definition, { concur
 
 // --- Tool entry points --------------------------------------------------------------
 
-export async function getCustomDashboardCatalog(execute, { company_id }) {
-  return summarizeCatalog(await fetchCatalog(execute, company_id));
+export async function getCustomDashboardCatalog(execute, { company_id }, { cache } = {}) {
+  return summarizeCatalog(await fetchCatalog(execute, company_id, { cache }));
 }
 
 export async function listCustomDashboards(execute, { company_id, search, ownership, page = 1, limit = 25 } = {}, { appUrl } = {}) {
@@ -721,9 +718,9 @@ function specOf(args) {
   };
 }
 
-export async function createCustomDashboard(execute, args = {}, { appUrl } = {}) {
+export async function createCustomDashboard(execute, args = {}, { appUrl, cache } = {}) {
   const companyId = args.company_id;
-  const catalog = await fetchCatalog(execute, companyId);
+  const catalog = await fetchCatalog(execute, companyId, { cache });
   const definition = buildDefinition(specOf(args), catalog);
   if (args.dry_run) {
     return previewDefinition(execute, companyId, definition, { concurrency: catalog.limits?.clientConcurrency });
@@ -739,7 +736,7 @@ export async function createCustomDashboard(execute, args = {}, { appUrl } = {})
   };
 }
 
-export async function updateCustomDashboard(execute, args = {}, { appUrl } = {}) {
+export async function updateCustomDashboard(execute, args = {}, { appUrl, cache } = {}) {
   const companyId = args.company_id;
   if (!Number.isInteger(args.expected_version)) {
     throw publicError(400, 'expected_version is required: pass the lock_version returned by get_custom_dashboard.');
@@ -751,7 +748,7 @@ export async function updateCustomDashboard(execute, args = {}, { appUrl } = {})
   if (current.lockVersion !== args.expected_version) {
     throw publicError(409, `The dashboard is at lock_version ${current.lockVersion}, not ${args.expected_version}: it changed since it was read. Call get_custom_dashboard, apply the change to the current definition and retry.`);
   }
-  const catalog = await fetchCatalog(execute, companyId);
+  const catalog = await fetchCatalog(execute, companyId, { cache });
   const definition = buildDefinition(specOf(args), catalog, current.definition);
   if (args.dry_run) {
     return previewDefinition(execute, companyId, definition, { concurrency: catalog.limits?.clientConcurrency });

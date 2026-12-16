@@ -643,21 +643,76 @@ export function withScopeWarning(data) {
   if (total !== 0 && !onlyCaller) return rest;
   return {
     ...rest,
-    warning: "Without filters, the Platform returned no users or only the API key's own user for this company. "
-      + 'The key probably lacks permission to view users here, so this result (including an empty search) '
+    warning: "Without filters, the Platform returned no users or only the caller's own user for this company. "
+      + 'The caller probably lacks permission to view users here, so this result (including an empty search) '
       + "is not the company's user list.",
   };
 }
 
+// The Platform's session cookie, the one the browser sends after a login. It is how the
+// Conviso chat calls the tools on behalf of a user who is signed in to the Platform.
+export const SESSION_COOKIE_NAME = '_convisoappsec_session_id';
+
+// RFC 6265 cookie-octet: no controls, whitespace, DQUOTE, comma, semicolon or backslash.
+// Anything else could close the cookie and smuggle another one into the header.
+const COOKIE_VALUE = /^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/;
+
+export function isValidSessionCookie(value) {
+  return typeof value === 'string' && COOKIE_VALUE.test(value);
+}
+
 class GraphQLClient {
-  constructor(endpoint, apiKey) {
+  // credentials: an API key string (the stdio and store installs), or
+  // { apiKey, sessionCookie, source }. A session wins when both are given, the same order
+  // the chat has always used. source says where an API key came from ('env' for
+  // CONVISO_API_KEY, 'header' for X-Api-Key), so an auth error points at the right place.
+  // options.appUrl: the base of the Platform links the tools return; the endpoint's origin
+  // when not given.
+  constructor(endpoint, credentials = {}, { appUrl } = {}) {
+    const { apiKey = '', sessionCookie = '', source = 'env' } =
+      typeof credentials === 'string' ? { apiKey: credentials } : (credentials || {});
     this.endpoint = endpoint;
+    this.appBaseUrl = appUrl;
+    // Per client, and so per caller: in HTTP mode every request builds its own client
+    // with its own credentials, and one user's catalog must not answer another's call.
+    this.catalogCache = new Map();
     this.headers = {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      // So the Platform answers as an API (a 401) instead of sending a browser to sign in.
+      Accept: 'application/json',
     };
-    if (apiKey) {
+    if (sessionCookie) {
+      if (!isValidSessionCookie(sessionCookie)) {
+        throw new Error('Invalid session cookie');
+      }
+      this.headers.Cookie = `${SESSION_COOKIE_NAME}=${sessionCookie}`;
+      this.authMode = 'session';
+    } else if (apiKey) {
       this.headers['X-Api-Key'] = `${apiKey}`;
+      this.authMode = 'api_key';
+      this.apiKeySource = source;
+    } else {
+      this.authMode = 'none';
     }
+  }
+
+  // What to tell the caller about a 401 (bad or expired credentials) or a 403 (valid
+  // credentials, no permission), depending on which credentials the request carried.
+  authHint(status) {
+    if (this.authMode === 'none') {
+      return 'Authentication failed: no credentials were sent. Set CONVISO_API_KEY, or send X-Api-Key or X-Conviso-Session in HTTP mode.';
+    }
+    if (status === 403) {
+      return this.authMode === 'session'
+        ? 'The signed-in user does not have permission for this in the Conviso Platform.'
+        : "The API key's user does not have permission for this in the Conviso Platform.";
+    }
+    if (this.authMode === 'session') {
+      return 'Authentication failed: the Conviso Platform session expired or is no longer valid. Sign in to the Platform again.';
+    }
+    return this.apiKeySource === 'header'
+      ? 'Authentication failed: the Conviso Platform rejected the API key sent in X-Api-Key. Check that it is valid and not revoked.'
+      : 'Authentication failed: check that CONVISO_API_KEY is set to a valid Conviso Platform API key.';
   }
 
   async execute(query, variables = {}) {
@@ -765,17 +820,23 @@ class GraphQLClient {
   }
 
   async #post(query, variables) {
+    const session = this.authMode === 'session';
     let response;
     try {
-      response = await httpClient.post(this.endpoint, { query, variables }, { headers: this.headers });
+      response = await httpClient.post(this.endpoint, { query, variables }, {
+        headers: this.headers,
+        // An expired session may be answered with a redirect to the sign-in page. Followed,
+        // the POST turns into a GET of an HTML page with a 200; not followed, it is a 3xx
+        // we can report as the expired session it is.
+        ...(session ? { maxRedirects: 0 } : {}),
+      });
     } catch (err) {
       if (err.response) {
-        const status = err.response.status;
+        let status = err.response.status;
+        if (session && status >= 300 && status < 400) status = 401;
         const e = new Error('GraphQL request failed');
         e.status = status;
-        if (status === 401 || status === 403) {
-          e.authHint = 'Authentication failed — check that CONVISO_API_KEY is set to a valid Conviso Platform API key.';
-        }
+        if (status === 401 || status === 403) e.authHint = this.authHint(status);
         throw e;
       }
 
@@ -792,6 +853,20 @@ class GraphQLClient {
       }
 
       throw err;
+    }
+
+    // A GraphQL answer is a JSON object with data or errors. Anything else (an HTML page,
+    // most likely the sign-in page) must not reach the tool as an empty result.
+    const body = response.data;
+    if (!body || typeof body !== 'object' || !('data' in body || 'errors' in body)) {
+      const e = new Error('Unexpected response from the Conviso Platform');
+      if (session) {
+        e.status = 401;
+        e.authHint = this.authHint(401);
+      } else {
+        e.status = 502;
+      }
+      throw e;
     }
 
     if (response.data?.errors) {
@@ -1151,11 +1226,11 @@ class GraphQLClient {
 
   // --- Metrics Studio custom dashboards (logic in custom_dashboards.js) -----
   get appUrl() {
-    return new URL(this.endpoint).origin;
+    return this.appBaseUrl || new URL(this.endpoint).origin;
   }
 
   async get_custom_dashboard_catalog(args = {}) {
-    return getCustomDashboardCatalog((q, v) => this.execute(q, v), args);
+    return getCustomDashboardCatalog((q, v) => this.execute(q, v), args, { cache: this.catalogCache });
   }
 
   async get_custom_dashboards(args = {}) {
@@ -1167,11 +1242,11 @@ class GraphQLClient {
   }
 
   async create_custom_dashboard(args = {}) {
-    return createCustomDashboard((q, v) => this.execute(q, v), args, { appUrl: this.appUrl });
+    return createCustomDashboard((q, v) => this.execute(q, v), args, { appUrl: this.appUrl, cache: this.catalogCache });
   }
 
   async update_custom_dashboard(args = {}) {
-    return updateCustomDashboard((q, v) => this.execute(q, v), args, { appUrl: this.appUrl });
+    return updateCustomDashboard((q, v) => this.execute(q, v), args, { appUrl: this.appUrl, cache: this.catalogCache });
   }
 
   async get_applications(company_id, search = null) {
