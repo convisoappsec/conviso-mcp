@@ -183,6 +183,74 @@ docker build -t conviso-mcp-node-image -f node/Dockerfile node/
 }
 ```
 
+### HTTP mode
+
+Set `PORT` and the server speaks MCP over Streamable HTTP instead of stdio, at `POST /mcp`
+(other paths are served the same way, so a trailing slash or a proxy prefix still works).
+It is stateless (every request stands alone) and answers with plain JSON. `GET /healthz`
+returns 200 for container probes.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `PORT` | unset (stdio) | Port for the HTTP mode |
+| `CONVISO_MCP_HOST` | every interface, IPv4 and IPv6 | Address to bind. Use `127.0.0.1` when only the same host or pod should reach it |
+| `CONVISO_BASE_URL` | `https://app.convisoappsec.com` | Which Conviso Platform the tools read and write, and the base of the links they return (also in stdio mode). Must be https; plain http is accepted only for `localhost`, `127.0.0.1`, `[::1]` and `host.docker.internal` |
+| `CONVISO_API_KEY` | unset | Used when a request brings no credentials of its own, unless session auth is on |
+| `CONVISO_MCP_ALLOW_SESSION_AUTH` | off | Accept `X-Conviso-Session` (see below). Requires `CONVISO_MCP_HOST` |
+
+A `.env` file in the working directory is read for `CONVISO_API_KEY` and
+`CONVISO_MCP_ATTACHMENT_MAX_MB` only. The other variables above must come from the
+environment the server is started with: an MCP client launches the server in whatever
+project is open, and that project's `.env` must not decide where your API key is sent.
+
+Each request can carry its own identity:
+
+* `X-Api-Key: <api key>`: the tools run as that key's user.
+* `X-Conviso-Session: <session cookie value>`: the tools run as the user signed in to the
+  Platform with that session. This is how the Conviso chat calls the tools from inside the
+  Platform, where the user is already logged in. A session is a full browser login, so it
+  is refused with 403 unless the server was started with `CONVISO_MCP_ALLOW_SESSION_AUTH=true`,
+  and the server refuses to start with it unless `CONVISO_MCP_HOST` is set. Turn it on only
+  where the endpoint is private, such as a sidecar bound to `127.0.0.1`.
+
+Send one or the other, never both; a header sent empty is refused with 400. With neither,
+`CONVISO_API_KEY` is used, except on a server that accepts sessions: it serves many users,
+so a request that names none of them runs with no credentials.
+
+Requests from a browser page on another site (an `Origin` that is not this machine) are
+refused. When `CONVISO_MCP_HOST` is a loopback address, so is any request whose `Host` is
+not `localhost`, `127.0.0.1` or `[::1]`, which blocks DNS rebinding.
+
+```bash
+PORT=3333 CONVISO_MCP_HOST=127.0.0.1 CONVISO_API_KEY=your_api_key_here npm start
+
+curl -s http://127.0.0.1:3333/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_companies","arguments":{}}}'
+```
+
+`node scripts/dump_tools.mjs` prints the `tools/list` result as JSON, the exact tool list a
+client is offered. `node scripts/dump_tools.mjs <file>` writes it to that file instead, and
+only once the list arrived.
+
+### The Conviso chat sidecar
+
+The Conviso chat ([cvs-agent-chat](https://github.com/convisoappsec/cvs-agent-chat)) runs
+this server in HTTP mode as a sidecar in its own pod, so a tool changed here reaches the
+chat with no change there. Deploys follow the platform-backend flow, driven by pull requests:
+
+1. A feature branch goes into `staging` through a PR (`tests.yml` runs on it).
+2. The merge runs `pre-release.yml`: it builds `node/Dockerfile` into an image tagged with
+   the commit SHA, pushes it to the staging ECR, points the `conviso-mcp` sidecar in
+   `k8s_clusters_state`'s `apps/staging/cvs-agent-chat/deploy.yml` at it (Argo CD rolls the
+   chat's pod) and scans the image. `create_pull_request_to_main.yml` opens the
+   `staging` → `main` PR.
+3. Merging that PR runs `production.yml`, which does the same for production.
+
+Only changes to what goes into the image (`node/src`, `package.json`, the lockfile,
+`Dockerfile`) deploy: each deploy restarts the chat's pod and the conversations open on it.
+Store releases (npm, `.mcpb`, Cursor) are separate and keep their own `vX.Y.Z` tags.
+
 ### 4. Verification
 
 After configuring your chosen client:
