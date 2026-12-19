@@ -123,8 +123,9 @@ AST Global Config → SAST → Rules** (company defaults) and in each asset's sc
    set on that asset only, and the asset keeps it for those rules even when the company changes
    them; to make the asset follow the company again, use **Restore Defaults** in its SAST
    settings on the platform. Rule ids outside the catalog are rejected and nothing is changed.
-   Disabling a rule does not close the findings it already reported, and the rule stops
-   reporting new ones: confirm with the user before disabling.
+   The next scan runs in full because the configuration changed, and it closes the findings
+   a disabled rule reported as `FIX_ACCEPTED` (fixed), with no change in the code; the rule also
+   stops reporting new ones: confirm with the user before disabling.
 3. `create_ast_custom_rule({ company_id, rule_id, languages, message, severity, pattern })`
    creates a custom Semgrep rule for the company, enabled for every asset that inherits the
    company settings. The `custom.` prefix is added to `rule_id` when missing, the id may use

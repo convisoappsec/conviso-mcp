@@ -57,7 +57,7 @@ const NOTES = {
   company: 'Company-level modes apply to every asset that inherits the company SAST settings, from its next scan. An asset that set its own mode for a rule keeps it.',
   asset: 'Asset-level modes override the company for these rules only; the asset keeps following the company for every other rule. To make the asset follow the company again, use Restore Defaults in the asset scan config SAST settings on the platform.',
   assetPinned: 'Every rule in rule_ids is now set on the asset itself, including those in unchanged (they already had this mode through the company settings), so later company changes to them no longer apply to this asset.',
-  findings: 'Disabling a rule does not close or delete the findings it already reported.',
+  findings: 'A mode change makes the next scan a full scan, and that scan closes the findings the disabled rule reported as FIX_ACCEPTED, as if they had been fixed, though the code did not change.',
   sastOff: (level) => `SAST is switched off for this ${level}: no rule runs, whatever its mode, until SAST is enabled again in the AST settings on the platform.`,
 };
 

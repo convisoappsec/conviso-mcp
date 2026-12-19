@@ -175,7 +175,7 @@ test('set_ast_rules_mode sends only the rules that change, in the platform vocab
   assert.deepEqual(result.changed, ['rules.baseline.python.pickle']);
   assert.deepEqual(result.unchanged, ['rules.baseline.java.xxe']);
   assert.equal(result.level, 'company');
-  assert.ok(result.notes.some((n) => /does not close/.test(n)));
+  assert.ok(result.notes.some((n) => /closes the findings .* as FIX_ACCEPTED/.test(n)));
   const [write] = writes(calls);
   // Only rules: the rest of the configuration (timeouts, excludes, other modules) is untouched.
   assert.deepEqual(write.variables, {
