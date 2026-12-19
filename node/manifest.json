@@ -3,8 +3,8 @@
   "name": "conviso-mcp",
   "display_name": "Conviso MCP Server",
   "version": "0.12.0",
-  "description": "Read and write Conviso Platform data (companies, projects, issues, assets, tickets, requirements and activity evidence files, applications, scans, supply chain, AI-pentest, threat modeling, object timelines, Metrics Studio dashboards) from MCP clients.",
-  "long_description": "This MCP server exposes the Conviso Platform to MCP clients. It provides read tools for companies, projects, issues, assets, tickets, requirements, applications, scan histories, SBOM/supply-chain components, AI-pentest artifacts/executions and threat-model artifacts, the evidence files attached to requirement activities (PDF text, images, text files) and the change timeline of projects, activities, issues, assets, tickets, threat models and pentests, plus write tools: a generic allowlisted mutation engine (list/describe/execute), curated shortcuts for the most common writes (change issue status, create vulnerabilities/projects/assets/tickets, run DAST, trigger AI-pentest) and Metrics Studio tools that build custom dashboards from a description of what to show (catalog, list, read, create and update, with a dry run that computes every widget before saving).",
+  "description": "Read and write Conviso Platform data (companies, projects, issues, assets, tickets, requirements and activity evidence files, applications, scans, supply chain, AI-pentest, threat modeling, object timelines, Metrics Studio dashboards, Conviso AST rules) from MCP clients.",
+  "long_description": "This MCP server exposes the Conviso Platform to MCP clients. It provides read tools for companies, projects, issues, assets, tickets, requirements, applications, scan histories, SBOM/supply-chain components, AI-pentest artifacts/executions and threat-model artifacts, the evidence files attached to requirement activities (PDF text, images, text files) and the change timeline of projects, activities, issues, assets, tickets, threat models and pentests, plus write tools: a generic allowlisted mutation engine (list/describe/execute), curated shortcuts for the most common writes (change issue status, create vulnerabilities/projects/assets/tickets, run DAST, trigger AI-pentest) and Metrics Studio tools that build custom dashboards from a description of what to show (catalog, list, read, create and update, with a dry run that computes every widget before saving), and Conviso AST tools that list the SAST rules of a company or asset, enable or disable them, and create or delete custom Semgrep rules.",
   "author": {
     "name": "Conviso",
     "url": "https://github.com/convisoappsec"
@@ -242,6 +242,22 @@
     {
       "name": "update_custom_dashboard",
       "description": "Change a Metrics Studio custom dashboard (name, period, filters or the whole widget list), guarded by its lock_version."
+    },
+    {
+      "name": "get_ast_rules",
+      "description": "List the SAST rules Conviso AST runs for a company or an asset: id, severity, languages, enabled or disabled, and custom."
+    },
+    {
+      "name": "set_ast_rules_mode",
+      "description": "Enable or disable Conviso AST SAST rules for a company or for one asset."
+    },
+    {
+      "name": "create_ast_custom_rule",
+      "description": "Create a custom Semgrep rule for Conviso AST at company level."
+    },
+    {
+      "name": "delete_ast_custom_rule",
+      "description": "Delete a custom Conviso AST rule, enabling it first wherever it is disabled so the setting does not carry over to a future rule with the same id."
     }
   ],
   "tools_generated": false,

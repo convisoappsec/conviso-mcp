@@ -19,6 +19,8 @@
  *  10. Threat Modeling         create / update / version (read via get_threat_model_*)
  *  11. Metrics Studio          create / update custom dashboards -> DEDICATED_MUTATIONS below
  *  12. AppSec Program          assessment copilot callbacks only (agent reports back)
+ *  13. Conviso AST rules       enable / disable rules, create / delete custom rules
+ *                              -> DEDICATED_MUTATIONS below
  */
 export const ALLOWED_MUTATIONS = [
   // 1. Issues / Vulnerabilities (manual management only — scanner-ingestion mutations excluded)
@@ -96,8 +98,19 @@ export const executeMutationNeedsPolicy = (name) => !WRITE_POLICY_EXEMPT.include
  *
  *   createCustomDashboard  -> create_custom_dashboard  (custom_dashboards.js)
  *   updateCustomDashboard  -> update_custom_dashboard  (custom_dashboards.js)
+ *
+ * The same holds for the Conviso AST configuration: updateAstConfig takes the whole AST
+ * configuration as free JSON (scan timeouts, excludes and every module, not only rules), so it
+ * is sent only by the rule tools, which change nothing but rule modes and check the rule ids.
+ *
+ *   updateAstConfig        -> set_ast_rules_mode, delete_ast_custom_rule  (ast_rules.js)
+ *   createAstCustomRule    -> create_ast_custom_rule                      (ast_rules.js)
+ *   deleteAstCustomRule    -> delete_ast_custom_rule                      (ast_rules.js)
  */
 export const DEDICATED_MUTATIONS = [
   'createCustomDashboard',
   'updateCustomDashboard',
+  'updateAstConfig',
+  'createAstCustomRule',
+  'deleteAstCustomRule',
 ];

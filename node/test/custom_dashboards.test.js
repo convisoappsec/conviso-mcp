@@ -496,7 +496,8 @@ test('the module sends only the dedicated mutations, which stay out of execute_m
     if (typeof value !== 'string' || !/^\s*mutation\b/.test(value)) continue;
     sent.push(/mutation\s+\w+\([^)]*\)\s*{\s*(\w+)/.exec(value)[1]);
   }
-  assert.deepEqual(sent.sort(), [...DEDICATED_MUTATIONS].sort());
+  assert.deepEqual(sent.sort(), ['createCustomDashboard', 'updateCustomDashboard']);
+  for (const name of sent) assert.ok(DEDICATED_MUTATIONS.includes(name), `${name} must be listed in DEDICATED_MUTATIONS`);
   for (const name of DEDICATED_MUTATIONS) assert.equal(isKnownMutation(name), false, `${name} must not be in the generic catalog`);
 });
 
