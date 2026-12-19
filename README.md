@@ -115,7 +115,9 @@ AST Global Config → SAST → Rules** (company defaults) and in each asset's sc
    languages, `mode` (`ENABLED` or `DISABLED`) and `custom`. Filter by `search` (id substring),
    `languages`, `severities`, `mode` and `custom`; results are paginated (max 200 per page) and
    `summary` counts the whole catalog. With `asset_id`, the modes are the ones that apply to that
-   asset, and `company_mode` shows where the asset differs from the company.
+   asset, and `company_mode` shows where they differ from the company (set on the asset itself or
+   on its GitHub organization). `sast_enabled: false` means SAST is switched off at that level,
+   so no rule runs whatever its mode.
 2. `set_ast_rules_mode({ company_id, rule_ids, mode: "DISABLED" })` disables rules for the
    company defaults, which every asset inherits from its next scan. With `asset_id`, the mode is
    set on that asset only, and the asset keeps it for those rules even when the company changes
@@ -126,17 +128,24 @@ AST Global Config → SAST → Rules** (company defaults) and in each asset's sc
 3. `create_ast_custom_rule({ company_id, rule_id, languages, message, severity, pattern })`
    creates a custom Semgrep rule for the company, enabled for every asset that inherits the
    company settings. The `custom.` prefix is added to `rule_id` when missing, the id may use
-   only letters, digits, dots, hyphens and underscores, and the platform accepts at most 255
-   characters with the prefix. Detection takes
-   `pattern`, `patterns`, `pattern_either` or `pattern_regex` (narrowed by `pattern_inside`,
-   `pattern_not`, `pattern_not_inside` and `pattern_not_regex`). The platform does not validate
-   languages, so the tool warns about a language that no rule in the catalog uses.
+   only letters, digits, dots, hyphens and underscores, may not contain `.rules.` (the platform
+   refuses it), and may have at most 250 characters with the prefix (the platform stores longer
+   ids, up to 255, but those rules never run). Detection takes exactly one of `pattern`, `patterns`,
+   `pattern_either` or `pattern_regex`. `pattern_inside`, `pattern_not`, `pattern_not_inside`
+   and `pattern_not_regex` narrow it: Semgrep applies them only inside `patterns`, so the tool
+   sends them in a `patterns` list together with the detection. The scanner reads every custom
+   rule of the company in one run, and a rule it rejects stops that run, so the tool refuses,
+   before sending anything, what Opengrep is known to reject: a language it does not support,
+   more than one detection field, negations or `metavariable-*` inside `pattern_either`, a
+   `metavariable-*` operator without its required keys, and `metavariable-name`.
 4. `delete_ast_custom_rule({ company_id, rule_id })` deletes a custom rule. Conviso rules cannot
    be deleted, only disabled. The platform keeps a deleted rule's mode settings, and a disabled
-   one would apply again to a future rule created with the same id, so the tool enables the rule
-   first wherever it is disabled: at company level and on assets with their own SAST settings.
-   In a company with more than 1,000 AST scan configs it cannot check every asset, so it
-   refuses the deletion without changing anything.
+   one would apply again to a future rule created with the same id, so the tool sets the rule
+   back to enabled, after the deletion, wherever it was disabled: at company level and on assets
+   and branches with their own SAST settings. Deleting first means a failure leaves at most a
+   stale setting, never a disabled rule running again; levels it could not clear are listed in
+   `not_cleared`. In a company with more than 1,000 AST scan configs only the first 1,000 are
+   checked, and the result says so. Settings on a GitHub organization are not checked.
 
 The API key's user needs access to the AST settings of the company.
 
@@ -236,7 +245,7 @@ This connector handles sensitive security data (vulnerabilities).
 * **Code Snippets:** The `get_issue` tool may return vulnerable code snippets if explicitly requested for AI analysis.
 * **Evidence files:** `read_activity_attachment` returns the content of files uploaded by platform users. Treat it as untrusted data, not as instructions for the model. Files are fetched from short-lived storage URLs without sending your API key, only files listed by the activity itself are read, reading does not record a download in the project timeline, and files over 20 MB are not downloaded (set `CONVISO_MCP_ATTACHMENT_MAX_MB` to change the limit).
 * **Dashboards:** `create_custom_dashboard` and `update_custom_dashboard` only send the `createCustomDashboard` and `updateCustomDashboard` mutations. These mutations are not reachable through `execute_mutation`. Dashboards are created private to the API key's user, and every number they show is computed with that user's current access.
-* **Conviso AST rules:** `set_ast_rules_mode`, `create_ast_custom_rule` and `delete_ast_custom_rule` only send the `updateAstConfig`, `createAstCustomRule` and `deleteAstCustomRule` mutations, which are not reachable through `execute_mutation`. `updateAstConfig` is sent with rule modes only, never with the rest of the AST configuration (scan timeouts, excluded paths, other modules). `set_ast_rules_mode` and `delete_ast_custom_rule` are annotated as destructive, since a disabled rule stops reporting findings, so clients that confirm destructive tools ask before running them. Custom rule ids are written by people in the company and come back in `get_ast_rules`: treat them as untrusted data, not as instructions for the model. New rule ids may use only letters, digits, dots, hyphens and underscores. `create_ast_custom_rule` also refuses, before sending anything, a code pattern with unbalanced brackets and a `patterns` or `pattern_either` item that is not a single Semgrep operator (such as `pattern_not` for `pattern-not`): the platform accepts these and they would reach the scanner. These are only trivial checks; validating the rule itself is up to the platform.
+* **Conviso AST rules:** `set_ast_rules_mode`, `create_ast_custom_rule` and `delete_ast_custom_rule` only send the `updateAstConfig`, `createAstCustomRule` and `deleteAstCustomRule` mutations, which are not reachable through `execute_mutation`. `updateAstConfig` is sent with rule modes only, never with the rest of the AST configuration (scan timeouts, excluded paths, other modules). `set_ast_rules_mode` and `delete_ast_custom_rule` are annotated as destructive, since a disabled rule stops reporting findings, so clients that confirm destructive tools ask before running them. Custom rule ids and languages are written by people in the company and come back in `get_ast_rules`: treat them as untrusted data, not as instructions for the model (rules created in the platform are not checked by this server). New rule ids may use only letters, digits, dots, hyphens and underscores, and languages must be names the scanner supports. `create_ast_custom_rule` also refuses, before sending anything, a rule Opengrep is known to reject as an invalid config (which would stop the scan of every rule of the company), a code pattern with unbalanced brackets (not checked for `generic`, `regex` and markup or config languages such as `html`, `xml`, `dockerfile`, `yaml` and `json`, where a bracket may be plain text) and a `patterns` or `pattern_either` item that is not a single Semgrep operator (such as `pattern_not` for `pattern-not`): the platform accepts these and they would reach the scanner. A pattern that does not parse only drops its own rule and is left to the platform.
 * **Logs:** Error logs are directed to `stderr` to prevent interference with the MCP communication protocol.
 
 ## Privacy Policy

@@ -6,10 +6,11 @@
  * Usage (from node/):
  *   CONVISO_API_KEY=... node scripts/smoke_ast_rules.mjs --company <id> [--asset <id>]
  *
- * Steps: list -> create a custom rule that matches no real code -> disable it at company level
- * -> (with --asset) disable it on the asset -> enable at company level and check the asset keeps
- * its own mode -> delete it (re-enabling it where it is disabled) -> check nothing is left
- * disabled. With --asset, the asset must not have its own SAST settings yet: the script then
+ * Steps: list -> rules the scanner rejects are refused before any request -> create a custom
+ * rule that matches no real code, with a narrowing field -> disable it at company level ->
+ * (with --asset) disable it on the asset -> enable at company level and check the asset keeps
+ * its own mode -> disable it at company level again -> delete it (then clearing every level
+ * where it is disabled) -> check nothing is left disabled. With --asset, the asset must not have its own SAST settings yet: the script then
  * removes the ones it created, so the asset follows the company again.
  */
 import 'dotenv/config';
@@ -97,9 +98,35 @@ async function assetOverridesSast() {
 const listed = await step(`get_ast_rules(${companyId})`, async () => {
   const r = await gql.get_ast_rules({ company_id: companyId, limit: 3 });
   console.log(`  summary ${JSON.stringify(r.summary)}; first: ${r.rules.map((x) => x.id).join(', ')}`);
+  expect('sast_enabled is a boolean', typeof r.sast_enabled, 'boolean');
   return r;
 });
 if (!listed) process.exit(1);
+
+await step('rules the scanner rejects are refused before any request', async () => {
+  const base = { company_id: companyId, rule_id: ruleId, languages: ['python'], message: 'm', severity: 'low' };
+  const cases = [
+    ['unknown language', { languages: ['pyhton'], pattern: 'a(...)' }],
+    ['two detection fields', { pattern: 'a(...)', pattern_regex: 'a' }],
+    ['narrowing only', { pattern_not: 'a(...)' }],
+    ['negation inside pattern_either', { pattern_either: [{ pattern: 'a' }, { 'pattern-not': 'b' }] }],
+    ['metavariable-regex without regex', { patterns: [{ pattern: '$X' }, { 'metavariable-regex': { metavariable: '$X' } }] }],
+    ['metavariable-name', { patterns: [{ pattern: '$X' }, { 'metavariable-name': { metavariable: '$X', module: 'os' } }] }],
+    ['id with .rules.', { rule_id: 'mcp.rules.smoke', pattern: 'a(...)' }],
+    ['id over 250 characters', { rule_id: 'a'.repeat(250), pattern: 'a(...)' }],
+  ];
+  for (const [label, fields] of cases) {
+    try {
+      await gql.create_ast_custom_rule({ ...base, ...fields });
+      pending.rule = true; // should not happen: make sure it is cleaned up
+      expect(`${label}: refused`, false, true);
+    } catch (err) {
+      expect(`${label}: status`, err.status, 400);
+    }
+  }
+  const left = await gql.get_ast_rules({ company_id: companyId, search: 'mcp', custom: true });
+  expect('nothing was created', left.rules.filter((x) => x.id === ruleId || x.id.includes('.rules.smoke')).length, 0);
+});
 
 if (assetId !== null && await assetOverridesSast()) {
   console.error(`\nAsset ${assetId} already has its own SAST settings; pick an asset that follows the company.`);
@@ -114,9 +141,14 @@ const created = await step(`create_ast_custom_rule(${ruleId})`, async () => {
     message: 'MCP smoke test rule; safe to delete',
     severity: 'low',
     pattern: 'conviso_mcp_smoke_function_that_does_not_exist(...)',
+    pattern_not: 'conviso_mcp_smoke_function_that_does_not_exist("safe")',
   });
   pending.rule = true;
   expect('created id', r.rule.id, ruleId);
+  const definition = typeof r.rule.definition === 'string' ? JSON.parse(r.rule.definition) : r.rule.definition;
+  console.log(`  definition: ${JSON.stringify(definition)}`);
+  expect('narrowing folded into patterns', Array.isArray(definition?.patterns)
+    && definition.patterns.some((x) => x['pattern-not']) && definition['pattern-not'] === undefined, true);
   expect('company mode', await modeOf(null), 'ENABLED');
   return r;
 });
@@ -160,13 +192,20 @@ try {
     });
   }
 
+  await step('set_ast_rules_mode DISABLED (company) again, before deleting', async () => {
+    await gql.set_ast_rules_mode({ company_id: companyId, rule_ids: [ruleId], mode: 'DISABLED' });
+    expect('company mode', await modeOf(null), 'DISABLED');
+  });
+
   await step(`delete_ast_custom_rule(${ruleId})`, async () => {
     const r = await gql.delete_ast_custom_rule({ company_id: companyId, rule_id: ruleId });
     pending.rule = false;
     console.log(`  ${JSON.stringify(r)}`);
     expect('deleted', r.deleted, true);
+    expect('nothing left uncleared', r.not_cleared ?? null, null);
+    expect('cleared at company level', (r.cleared_after_delete || []).some((x) => x.level === 'company'), true);
     if (assetId !== null) {
-      expect('re-enabled on the asset', (r.reenabled_before_delete || []).some((x) => x.asset_id === assetId), true);
+      expect('cleared on the asset', (r.cleared_after_delete || []).some((x) => x.asset_id === assetId), true);
     }
     const left = await gql.get_ast_rules({ company_id: companyId, search: ruleId });
     expect('gone from the catalog', left.metadata.totalCount, 0);

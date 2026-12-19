@@ -3,17 +3,20 @@
  *
  * The rule catalog (astRulesInfo) gives each rule's languages and severity. Whether a rule runs
  * lives in the AST configuration (astConfig, sast.policy.rules[].mode), which the platform
- * resolves in layers: global defaults, then the company, then an asset. updateAstConfig merges
- * the rules it receives by id into the level it is sent to, so the tools send only the rules
- * they change. Checked against the production API:
+ * resolves in layers: global defaults, then the company, then a GitHub organization
+ * (integrationId), then an asset (assetId), then a branch of it (assetId + branchId).
+ * updateAstConfig merges the rules it receives by id into the level it is sent to, so the tools
+ * send only the rules they change. Checked against the platform:
  *   - mode accepts only "report" (shown as Enabled in the platform) and "disabled";
- *   - an asset-level mode wins over the company's for that rule; the asset keeps following the
- *     company for every other rule;
+ *   - a lower level's mode wins over the ones above it for that rule; the level keeps following
+ *     the ones above for every other rule;
+ *   - sast.enabled false switches SAST off for that level: no rule runs, whatever its mode;
  *   - updateAstConfig accepts rule ids that do not exist and stores them, so ids are checked
  *     against the catalog before any write;
  *   - deleting a custom rule leaves its mode entries behind, and a "disabled" entry applies again
  *     to a later rule created with the same id (see deleteAstCustomRule);
- *   - custom rule ids must start with "custom."; the platform does not validate languages;
+ *   - custom rule ids must start with "custom."; the platform does not validate languages nor the
+ *     rule itself (see validateCustomRule);
  *   - the mutations report validation failures in their payload `errors`, not as GraphQL errors.
  */
 
@@ -22,8 +25,14 @@ export const CUSTOM_RULE_SEVERITIES = ['low', 'medium', 'high', 'critical'];
 export const CUSTOM_RULE_PREFIX = 'custom.';
 export const DEFAULT_RULES_LIMIT = 50;
 export const MAX_RULES_LIMIT = 200;
-// Platform limit for a custom rule id, prefix included (AstV2::CustomRuleValidator).
-export const MAX_RULE_ID_LENGTH = 255;
+// Platform limit for a stored rule id, prefix included (AstV2::CustomRuleValidator): the length
+// an existing id may have.
+export const MAX_STORED_RULE_ID_LENGTH = 255;
+// Limit for a new custom rule id, prefix included: the platform stores ids up to 255 characters,
+// but a rule whose id has more than 250 never runs.
+export const MAX_RULE_ID_LENGTH = 250;
+// The platform refuses ids containing ".rules." with only "invalid id format".
+const RESERVED_ID_PART = '.rules.';
 // What follows the prefix in a new rule id: Semgrep-style ids only. Rule ids show up in every
 // finding and come back to the model in get_ast_rules, so free text (spaces, line breaks,
 // sentences) is refused.
@@ -49,6 +58,7 @@ const NOTES = {
   asset: 'Asset-level modes override the company for these rules only; the asset keeps following the company for every other rule. To make the asset follow the company again, use Restore Defaults in the asset scan config SAST settings on the platform.',
   assetPinned: 'Every rule in rule_ids is now set on the asset itself, including those in unchanged (they already had this mode through the company settings), so later company changes to them no longer apply to this asset.',
   findings: 'Disabling a rule does not close or delete the findings it already reported.',
+  sastOff: (level) => `SAST is switched off for this ${level}: no rule runs, whatever its mode, until SAST is enabled again in the AST settings on the platform.`,
 };
 
 function publicError(status, message, data) {
@@ -93,9 +103,10 @@ export const SCAN_CONFIGS_QUERY = `
   }
 `;
 
+// An asset's configuration, or with branchId one of its branches'.
 export const ASSET_RULE_MODE_QUERY = `
-  query AstAssetConfig($companyId: ID!, $assetId: ID!) {
-    astConfig(companyId: $companyId, assetId: $assetId, includeCustomRules: true) { config }
+  query AstAssetConfig($companyId: ID!, $assetId: ID!, $branchId: ID) {
+    astConfig(companyId: $companyId, assetId: $assetId, branchId: $branchId, includeCustomRules: true) { config }
   }
 `;
 
@@ -250,11 +261,14 @@ export async function getAstRules(execute, args = {}) {
   const { company_id: companyId, asset_id: assetId = null } = args;
   const limit = Math.min(Math.max(args.limit ?? DEFAULT_RULES_LIMIT, 1), MAX_RULES_LIMIT);
   const page = Math.max(args.page ?? 1, 1);
-  const rules = await loadRuleState(execute, companyId, assetId);
+  const data = await fetchRuleData(execute, companyId, assetId);
+  const rules = buildRuleState(data, { assetId });
+  const sastOn = sastEnabled(assetId == null ? data?.company?.config : data?.asset?.config);
   const filtered = rules.filter((r) => matches(r, args));
   const count = (list, pred) => list.filter(pred).length;
   return {
     level: levelOf(assetId),
+    sast_enabled: sastOn,
     rules: filtered.slice((page - 1) * limit, page * limit),
     metadata: {
       totalCount: filtered.length,
@@ -268,7 +282,7 @@ export async function getAstRules(execute, args = {}) {
       disabled: count(rules, (r) => r.mode === 'DISABLED'),
       custom: count(rules, (r) => r.custom),
     },
-    notes: [assetId == null ? NOTES.company : NOTES.asset],
+    notes: [assetId == null ? NOTES.company : NOTES.asset, ...(sastOn ? [] : [NOTES.sastOff(levelOf(assetId))])],
   };
 }
 
@@ -319,29 +333,86 @@ export function newCustomRuleId(ruleId) {
   const id = customRuleId(ruleId);
   if (id === CUSTOM_RULE_PREFIX) throw publicError(400, 'rule_id is required.');
   if (id.length > MAX_RULE_ID_LENGTH) {
-    throw publicError(400, `rule_id has ${id.length} characters with the ${CUSTOM_RULE_PREFIX} prefix; the platform allows at most ${MAX_RULE_ID_LENGTH}.`);
+    throw publicError(400, `rule_id has ${id.length} characters with the ${CUSTOM_RULE_PREFIX} prefix; a rule with more than ${MAX_RULE_ID_LENGTH} is stored but never runs.`);
   }
   if (!RULE_ID_BODY.test(id.slice(CUSTOM_RULE_PREFIX.length))) {
     throw publicError(400, `rule_id may use only letters, digits, dots, hyphens and underscores, starting with a letter or digit after the ${CUSTOM_RULE_PREFIX} prefix, e.g. python.print-detection.`);
   }
+  if (id.includes(RESERVED_ID_PART)) {
+    throw publicError(400, `rule_id may not contain "${RESERVED_ID_PART}": the platform reserves it and refuses the id. Use another word, e.g. python.print-detection.`);
+  }
   return id;
 }
 
-// The Semgrep operators a `patterns` or `pattern-either` item may use. The platform stores the
-// operator lists as given and checks only pattern-regex, so a misspelled key (pattern_not
-// instead of pattern-not) or a broken pattern would reach the scanner. Only trivial mistakes are
-// caught here; validating the rule itself belongs to the platform.
-const SEMGREP_OPERATORS = new Set([
+// --- Custom rule validation -------------------------------------------------------
+//
+// The platform stores a custom rule without validating it as a Semgrep rule, and the scanner
+// reads every rule of the company from one config. A rule Semgrep/Opengrep rejects as invalid
+// config (exit 7 or 8) stops the whole run, so the valid rules next to it report nothing either.
+// So what Opengrep 1.30.2 is known to reject is refused here, before any request. A pattern
+// that does not parse only drops its own rule, and is left to the platform and the scanner.
+
+// The language names Opengrep 1.30.2 accepts in `languages` (`opengrep show supported-languages`:
+// the keys of semgrep-interfaces lang.json, plus the extended languages of Xlang.ml), lowercase.
+export const SEMGREP_LANGUAGES = new Set([
+  'apex', 'bash', 'sh', 'c', 'cairo', 'circom', 'clojure', 'cpp', 'c++', 'crystal', 'csharp', 'c#',
+  'dart', 'dockerfile', 'docker', 'ex', 'elixir', 'go', 'golang', 'hack', 'html', 'java', 'js',
+  'javascript', 'json', 'jsonnet', 'julia', 'kt', 'kotlin', 'lisp', 'lua', 'move_on_sui',
+  'move_on_aptos', 'ocaml', 'php', 'promql', 'proto', 'protobuf', 'proto3', 'python2', 'python3',
+  'py', 'python', 'ql', 'r', 'ruby', 'rust', 'scala', 'scheme', 'solidity', 'sol', 'swift', 'tf',
+  'hcl', 'terraform', 'ts', 'typescript', 'vb', 'vue', 'xml', 'yaml',
+  'generic', 'spacegrep', 'aliengrep', 'regex', 'none',
+]);
+
+/** A language name as the scanner reads it: trimmed, lowercase. */
+function languageKey(language) {
+  return String(language ?? '').trim().toLowerCase();
+}
+
+function checkLanguages(languages, where) {
+  const unknown = languages.filter((l) => !SEMGREP_LANGUAGES.has(languageKey(l)));
+  if (unknown.length) {
+    throw publicError(400, `${where} has ${unknown.map((l) => JSON.stringify(l)).join(', ')}, which the scanner does not support. A rule with an unknown language stops the whole scan, so nothing was sent. Use Semgrep language names, e.g. python, javascript, typescript, java, go, csharp, generic.`);
+  }
+}
+
+// The top-level detection fields: a rule takes exactly one of them.
+const DETECTION_FIELDS = ['pattern', 'patterns', 'pattern_either', 'pattern_regex'];
+// The top-level narrowing fields and the operator each becomes inside `patterns`: Semgrep applies
+// them only there, and ignores them silently next to a top-level pattern.
+const NARROWING_FIELDS = {
+  pattern_inside: 'pattern-inside',
+  pattern_not_inside: 'pattern-not-inside',
+  pattern_not: 'pattern-not',
+  pattern_not_regex: 'pattern-not-regex',
+};
+
+// The operators a `patterns` item may use.
+const PATTERNS_OPERATORS = new Set([
   'pattern', 'patterns', 'pattern-either', 'pattern-inside', 'pattern-not', 'pattern-not-inside',
   'pattern-regex', 'pattern-not-regex', 'metavariable-regex', 'metavariable-pattern',
-  'metavariable-comparison', 'metavariable-type', 'metavariable-analysis', 'metavariable-name',
-  'focus-metavariable',
+  'metavariable-comparison', 'metavariable-type', 'metavariable-analysis', 'focus-metavariable',
 ]);
+// The operators a `pattern-either` item may use: negations and metavariable conditions belong in
+// a `patterns` list.
+const EITHER_OPERATORS = new Set(['pattern', 'patterns', 'pattern-either', 'pattern-inside', 'pattern-regex']);
+// Real operators the scanner rejects, whatever their content.
+const REJECTED_OPERATORS = {
+  'metavariable-name': 'Opengrep rejects metavariable-name, and the whole scan stops',
+};
 // Operators whose value is code in the rule's language (not a regex, not a nested object).
 const CODE_OPERATORS = new Set(['pattern', 'pattern-inside', 'pattern-not', 'pattern-not-inside']);
+const REGEX_OPERATORS = new Set(['pattern-regex', 'pattern-not-regex']);
+// The pattern keys of a metavariable-pattern, which takes exactly one.
+const METAVARIABLE_PATTERN_KEYS = ['pattern', 'patterns', 'pattern-either', 'pattern-regex'];
 const CLOSERS = { ')': '(', ']': '[', '}': '{' };
-// Semgrep languages whose patterns are free text, not code: brackets need not balance there.
-const FREE_TEXT_LANGUAGES = new Set(['generic', 'regex', 'none']);
+// Languages where the bracket check is skipped: free-text languages, whose patterns are not code,
+// and markup and config languages, where a bracket may be plain text (<a>:)</a>, RUN echo :)).
+// An unbalanced bracket only drops its own rule, so the check is not worth a valid rule refused.
+const NO_BRACKET_CHECK_LANGUAGES = new Set([
+  'generic', 'spacegrep', 'aliengrep', 'regex', 'none',
+  'html', 'xml', 'dockerfile', 'docker', 'yaml', 'json',
+]);
 // The ways a pattern may be read. A quote or a slash is not a delimiter in every language (a Rust
 // lifetime 'a, a JavaScript regex /[(]/ next to a division), so a pattern is refused only when
 // every reading finds unbalanced brackets.
@@ -351,6 +422,10 @@ const READINGS = [
   { quotes: '"\'`', slashes: true },
   { quotes: '"`', slashes: true },
 ];
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
 /** Where the brackets of a code pattern do not match in one reading, or null. */
 function bracketProblem(code, { quotes, slashes }) {
@@ -385,50 +460,123 @@ function checkCodePattern(code, where, ctx) {
   }
 }
 
-/** An operator list (patterns, pattern-either): one Semgrep operator per item, checked recursively. */
-function checkOperatorList(list, where, ctx) {
+function checkRegex(regex, where) {
+  if (typeof regex !== 'string' || !regex) {
+    throw publicError(400, `${where} must be a regular expression, as a non-empty string.`);
+  }
+}
+
+function requireString(value, key, where) {
+  if (typeof value?.[key] !== 'string' || !value[key].trim()) {
+    throw publicError(400, `${where} needs ${key}, as a non-empty string.`);
+  }
+}
+
+/** A metavariable-* operator: an object with the keys Semgrep requires for it. */
+function checkMetavariable(key, value, where, ctx) {
+  if (!isObject(value)) {
+    throw publicError(400, `${where} must be an object, e.g. {"metavariable": "$X", ...}.`);
+  }
+  if (key === 'metavariable-comparison') {
+    requireString(value, 'comparison', where);
+    return;
+  }
+  requireString(value, 'metavariable', where);
+  if (key === 'metavariable-regex') {
+    checkRegex(value.regex, `${where}.regex`);
+  } else if (key === 'metavariable-analysis') {
+    requireString(value, 'analyzer', where);
+  } else if (key === 'metavariable-type') {
+    const types = value.types;
+    const hasTypes = Array.isArray(types) && types.length && types.every((t) => typeof t === 'string' && t.trim());
+    if (!(typeof value.type === 'string' && value.type.trim()) && !hasTypes) {
+      throw publicError(400, `${where} needs type (a string) or types (a list of strings).`);
+    }
+  } else if (key === 'metavariable-pattern') {
+    const given = METAVARIABLE_PATTERN_KEYS.filter((k) => value[k] !== undefined);
+    if (given.length !== 1) {
+      throw publicError(400, `${where} needs exactly one of ${METAVARIABLE_PATTERN_KEYS.join(', ')}.`);
+    }
+    let inner = ctx;
+    if (value.language !== undefined) {
+      if (typeof value.language !== 'string') throw publicError(400, `${where}.language must be a language name.`);
+      checkLanguages([value.language], `${where}.language`);
+      inner = { brackets: !NO_BRACKET_CHECK_LANGUAGES.has(languageKey(value.language)) };
+    }
+    checkOperator(given[0], value[given[0]], `${where}.${given[0]}`, inner);
+  }
+}
+
+/** One operator and its value, checked recursively. */
+function checkOperator(key, value, where, ctx) {
+  if (CODE_OPERATORS.has(key)) checkCodePattern(value, where, ctx);
+  else if (REGEX_OPERATORS.has(key)) checkRegex(value, where);
+  else if (key === 'patterns') checkOperatorList(value, where, ctx, PATTERNS_OPERATORS);
+  else if (key === 'pattern-either') checkOperatorList(value, where, ctx, EITHER_OPERATORS);
+  else if (key.startsWith('metavariable-')) checkMetavariable(key, value, where, ctx);
+}
+
+/** An operator list (patterns, pattern-either): one operator per item, from `allowed`. */
+function checkOperatorList(list, where, ctx, allowed) {
   if (!Array.isArray(list) || !list.length) {
     throw publicError(400, `${where} must be a non-empty list of Semgrep operators.`);
   }
   list.forEach((item, i) => {
     const at = `${where}[${i}]`;
-    const keys = item && typeof item === 'object' && !Array.isArray(item) ? Object.keys(item) : [];
+    const keys = isObject(item) ? Object.keys(item) : [];
     if (keys.length !== 1) {
       throw publicError(400, `${at} must be an object with exactly one Semgrep operator, e.g. {"pattern-not": "..."}.`);
     }
     const [key] = keys;
-    if (!SEMGREP_OPERATORS.has(key)) {
+    if (REJECTED_OPERATORS[key]) {
+      throw publicError(400, `${at} uses "${key}": ${REJECTED_OPERATORS[key]}.`);
+    }
+    if (!allowed.has(key)) {
+      if (PATTERNS_OPERATORS.has(key)) {
+        throw publicError(400, `${at} uses "${key}", which Semgrep does not accept inside pattern-either (only ${[...EITHER_OPERATORS].join(', ')}). Put negations and metavariable conditions in a patterns list, next to the pattern-either.`);
+      }
       const hyphenated = key.replace(/_/g, '-');
-      const hint = SEMGREP_OPERATORS.has(hyphenated) ? ` Inside ${where} Semgrep operators use hyphens: "${hyphenated}".` : '';
+      const hint = allowed.has(hyphenated) ? ` Semgrep operators use hyphens: "${hyphenated}".` : '';
       throw publicError(400, `${at} uses "${key}", which is not a Semgrep operator.${hint}`);
     }
-    if (CODE_OPERATORS.has(key)) checkCodePattern(item[key], `${at}.${key}`, ctx);
-    else if (key === 'patterns' || key === 'pattern-either') checkOperatorList(item[key], `${at}.${key}`, ctx);
+    checkOperator(key, item[key], `${at}.${key}`, ctx);
   });
 }
 
-/** Trivial checks of the detection fields; the platform validates the rule itself. */
+/** The detection fields of create_ast_custom_rule: exactly one detection, then each field. */
 function checkDetection(args) {
-  const ctx = {
-    brackets: !(args.languages || []).some((l) => FREE_TEXT_LANGUAGES.has(String(l).toLowerCase())),
-  };
-  for (const key of ['pattern', 'pattern_inside', 'pattern_not', 'pattern_not_inside']) {
-    if (args[key] !== undefined) checkCodePattern(args[key], key, ctx);
+  const given = DETECTION_FIELDS.filter((key) => args[key] !== undefined);
+  if (given.length !== 1) {
+    const got = given.length ? ` (got ${given.join(' and ')})` : '';
+    throw publicError(400, `Give exactly one of ${DETECTION_FIELDS.join(', ')}${got}. Semgrep rejects a rule with none or more than one, and the whole scan stops. To combine operators, list them in patterns.`);
   }
-  for (const key of ['patterns', 'pattern_either']) {
-    if (args[key] !== undefined) checkOperatorList(args[key], key, ctx);
+  const ctx = {
+    brackets: !(args.languages || []).some((l) => NO_BRACKET_CHECK_LANGUAGES.has(languageKey(l))),
+  };
+  if (args.pattern !== undefined) checkCodePattern(args.pattern, 'pattern', ctx);
+  if (args.pattern_regex !== undefined) checkRegex(args.pattern_regex, 'pattern_regex');
+  if (args.patterns !== undefined) checkOperatorList(args.patterns, 'patterns', ctx, PATTERNS_OPERATORS);
+  if (args.pattern_either !== undefined) checkOperatorList(args.pattern_either, 'pattern_either', ctx, EITHER_OPERATORS);
+  for (const [key, operator] of Object.entries(NARROWING_FIELDS)) {
+    if (args[key] !== undefined) checkOperator(operator, args[key], key, ctx);
   }
 }
 
-/** newCustomRuleId, the size caps and the trivial detection checks: everything create_ast_custom_rule can check without a request. */
+/**
+ * newCustomRuleId, the size caps, the languages and the detection fields: everything
+ * create_ast_custom_rule can check without a request.
+ */
 export function validateCustomRule(args = {}) {
   const id = newCustomRuleId(args.rule_id);
   if (String(args.message ?? '').length > MAX_RULE_MESSAGE_LENGTH) {
     throw publicError(400, `message may have at most ${MAX_RULE_MESSAGE_LENGTH} characters.`);
   }
-  if ((args.languages || []).length > MAX_RULE_LANGUAGES) {
+  const languages = args.languages || [];
+  if (languages.length > MAX_RULE_LANGUAGES) {
     throw publicError(400, `languages may list at most ${MAX_RULE_LANGUAGES} languages.`);
   }
+  if (!languages.length) throw publicError(400, 'languages must list at least one language.');
+  checkLanguages(languages, 'languages');
   const tooBig = RULE_SIZED_FIELDS.filter((key) => args[key] !== undefined
     && JSON.stringify(args[key]).length > MAX_RULE_FIELD_LENGTH);
   if (tooBig.length) {
@@ -438,6 +586,41 @@ export function validateCustomRule(args = {}) {
   return id;
 }
 
+/**
+ * The detection fields of the createAstCustomRule input. Narrowing fields are folded into
+ * `patterns`, the only place Semgrep applies them:
+ *   pattern        -> patterns: [{pattern}, ...narrowing]
+ *   pattern_either -> patterns: [{pattern-either}, ...narrowing]
+ *   pattern_regex  -> patterns: [{pattern-regex}, ...narrowing]
+ *   patterns       -> patterns: [...patterns, ...narrowing]
+ */
+export function detectionInput(args = {}) {
+  const narrowing = Object.entries(NARROWING_FIELDS)
+    .filter(([key]) => args[key] !== undefined)
+    .map(([key, operator]) => ({ [operator]: args[key] }));
+  if (!narrowing.length) {
+    const input = {
+      pattern: args.pattern,
+      patterns: args.patterns,
+      patternEither: args.pattern_either,
+      patternRegex: args.pattern_regex,
+    };
+    for (const key of Object.keys(input)) if (input[key] === undefined) delete input[key];
+    return input;
+  }
+  let base;
+  if (args.patterns !== undefined) base = args.patterns;
+  else if (args.pattern_either !== undefined) base = [{ 'pattern-either': args.pattern_either }];
+  else if (args.pattern_regex !== undefined) base = [{ 'pattern-regex': args.pattern_regex }];
+  else base = [{ pattern: args.pattern }];
+  return { patterns: [...base, ...narrowing] };
+}
+
+/** Whether SAST runs at the level of this AST configuration; only an explicit false turns it off. */
+function sastEnabled(config) {
+  return parseJson(config)?.sast?.enabled !== false;
+}
+
 export async function createAstCustomRule(execute, args = {}) {
   const companyId = args.company_id;
   const id = validateCustomRule(args);
@@ -445,29 +628,19 @@ export async function createAstCustomRule(execute, args = {}) {
   const input = {
     companyId,
     id,
-    languages: args.languages,
+    languages: args.languages.map(languageKey),
     message: args.message,
     severity: args.severity,
-    pattern: args.pattern,
-    patterns: args.patterns,
-    patternEither: args.pattern_either,
-    patternInside: args.pattern_inside,
-    patternNot: args.pattern_not,
-    patternNotInside: args.pattern_not_inside,
-    patternRegex: args.pattern_regex,
-    patternNotRegex: args.pattern_not_regex,
+    ...detectionInput(args),
     metadata: args.metadata,
     fix: args.fix,
   };
   for (const key of Object.keys(input)) if (input[key] === undefined) delete input[key];
 
   const before = await fetchRuleData(execute, companyId, null);
-  // The platform accepts any language name, so flag the ones no catalog rule uses.
-  const known = new Set(buildRuleState(before)
-    .flatMap((r) => r.languages.map((l) => String(l).toLowerCase())));
-  const unknownLanguages = (args.languages || []).filter((l) => !known.has(String(l).toLowerCase()));
   // A company-level mode left by an earlier rule with this id applies to the new one.
   const leftover = toMode(modesOf(before?.company?.config).get(id));
+  const sastOn = sastEnabled(before?.company?.config);
 
   const data = await run(execute, CREATE_RULE_MUTATION, { input }, { companyId });
   const payload = data?.createAstCustomRule;
@@ -476,34 +649,33 @@ export async function createAstCustomRule(execute, args = {}) {
   if (!rule) throw publicError(502, 'The platform did not return the created rule.');
 
   const disabled = leftover === 'DISABLED';
+  const notes = [];
+  if (disabled) notes.push('The rule was created disabled at company level.');
+  else if (sastOn) notes.push('The rule is enabled at company level and runs from the next scan of every asset that inherits the company SAST settings.');
+  else notes.push('The rule is enabled at company level.');
+  if (!sastOn) notes.push(NOTES.sastOff('company'));
   const result = {
     created: true,
     rule: {
       id: rule.id ?? id,
       severity: rule.severity ?? args.severity,
-      languages: rule.languages ?? args.languages,
+      languages: rule.languages ?? input.languages,
       mode: disabled ? 'DISABLED' : 'ENABLED',
       definition: rule.definition,
     },
-    notes: [disabled
-      ? 'The rule was created disabled at company level.'
-      : 'The rule is enabled at company level and runs from the next scan of every asset that inherits the company SAST settings.'],
+    sast_enabled: sastOn,
+    notes,
   };
-  const warnings = [];
   if (disabled) {
-    warnings.push(`A company setting left by an earlier rule with the id ${id} disables this one. Enable it with set_ast_rules_mode if it should run.`);
+    result.warnings = [`A company setting left by an earlier rule with the id ${id} disables this one. Enable it with set_ast_rules_mode if it should run.`];
   }
-  if (unknownLanguages.length) {
-    warnings.push(`No rule in the catalog uses ${unknownLanguages.join(', ')}. The platform does not validate languages: check the spelling against the Semgrep language names, or the rule will never run.`);
-  }
-  if (warnings.length) result.warnings = warnings;
   return result;
 }
 
 /**
- * Asset scan configs that set their own SAST rule modes (overriddenModules includes "sast").
- * Unlike the capped listings elsewhere, a partial result here would leave a disabled setting
- * behind, so more pages than the cap is an error, raised before anything is written.
+ * Scan configs that set their own SAST rule modes (overriddenModules includes "sast"), each an
+ * asset or a branch of one. Read before the first write of deleteAstCustomRule. Only the first
+ * MAX_SCAN_CONFIG_PAGES pages are read; `truncated` says there were more.
  */
 async function sastOverrides(execute, companyId) {
   const found = [];
@@ -512,24 +684,40 @@ async function sastOverrides(execute, companyId) {
     const data = await run(execute, SCAN_CONFIGS_QUERY, { companyId, page, perPage: SCAN_CONFIGS_PER_PAGE }, { companyId });
     const list = data?.scanConfigs;
     for (const c of list?.collection || []) {
-      // Only asset configs: deleteAstCustomRule handles the company level on its own.
+      // deleteAstCustomRule handles the company level on its own.
       if (c.asset?.id != null && (c.overriddenModules || []).includes('sast')) {
         found.push({ assetId: c.asset.id, branchId: c.branch?.id ?? null });
       }
     }
     totalPages = Number(list?.metadata?.totalPages) || 1;
   }
-  if (totalPages > MAX_SCAN_CONFIG_PAGES) {
-    throw publicError(409, `The company has more than ${MAX_SCAN_CONFIG_PAGES * SCAN_CONFIGS_PER_PAGE} AST scan configs, too many to check every asset for a setting that disables this rule. Nothing was changed.`);
-  }
-  return found;
+  return { found, truncated: totalPages > MAX_SCAN_CONFIG_PAGES };
+}
+
+function levelLabel({ assetId = null, branchId = null } = {}) {
+  if (branchId != null) return { level: 'branch', asset_id: Number(assetId), branch_id: Number(branchId) };
+  if (assetId != null) return { level: 'asset', asset_id: Number(assetId) };
+  return { level: 'company' };
+}
+
+function describeLevel({ level, asset_id: assetId, branch_id: branchId }) {
+  if (level === 'branch') return `branch ${branchId} of asset ${assetId}`;
+  if (level === 'asset') return `asset ${assetId}`;
+  return 'company';
 }
 
 /**
- * Deleting a custom rule leaves its mode entries in the company and asset configurations, and a
- * "disabled" entry applies again to a later rule created with the same id (checked against the
- * production API). So every level that disabled the rule is set back to enabled first. Branch
- * profiles are only reported: their override path was not verified.
+ * Deleting a custom rule leaves its mode entries in the AST configurations, and a "disabled"
+ * entry applies again to a later rule created with the same id (checked against the platform).
+ * So the rule is deleted first, then every level that disabled it is set back to "report":
+ * updateAstConfig accepts the id after the deletion, and astConfig(includeCustomRules: true)
+ * still returns the entries. Deleting first means a failure leaves at worst a stale setting,
+ * never a rule someone disabled running again.
+ *
+ * Levels cleaned: the company, then assets, then branches with their own SAST settings, each
+ * read after the level above it was cleaned (a config comes merged with the levels above it).
+ * A setting on a GitHub organization (integrationId) is not checked: the platform UI does not set
+ * rule modes there.
  */
 export async function deleteAstCustomRule(execute, args = {}) {
   const companyId = args.company_id;
@@ -541,56 +729,60 @@ export async function deleteAstCustomRule(execute, args = {}) {
   if (!rule) throw publicError(404, `Custom rule '${id}' not found in the AST rule catalog of this company. Find the ids with get_ast_rules (custom=true).`);
   if (!rule.custom) throw publicError(400, `'${id}' is a Conviso rule, not a custom one, and cannot be deleted. Disable it with set_ast_rules_mode instead.`);
 
-  const reenable = async (assetId) => {
+  // Listed before the first write, as the deletion makes the rule unknown to the catalog.
+  const { found, truncated } = await sastOverrides(execute, companyId);
+
+  const data = await run(execute, DELETE_RULE_MUTATION, { input: { companyId, ruleId: id } }, { companyId });
+  const payload = data?.deleteAstCustomRule;
+  rejectOnPayloadErrors(payload?.errors, 'The platform rejected the deletion. Nothing was changed.');
+  if (payload?.success !== true) throw publicError(502, 'The platform did not confirm the deletion.');
+
+  const cleared = [];
+  const notCleared = [];
+  const clear = async (scope) => {
     const input = { companyId, config: { sast: { policy: { rules: [{ id, mode: PLATFORM_MODE.ENABLED }] } } } };
-    if (assetId != null) input.assetId = assetId;
-    const data = await run(execute, UPDATE_CONFIG_MUTATION, { input }, { companyId });
-    rejectOnPayloadErrors(data?.updateAstConfig?.errors, 'The platform rejected re-enabling the rule before deleting it. Nothing was deleted.');
+    if (scope.assetId != null) input.assetId = scope.assetId;
+    if (scope.branchId != null) input.branchId = scope.branchId;
+    try {
+      const result = await run(execute, UPDATE_CONFIG_MUTATION, { input }, { companyId });
+      if (payloadErrors(result?.updateAstConfig?.errors).length) throw new Error('rejected');
+      cleared.push(levelLabel(scope));
+    } catch {
+      notCleared.push(levelLabel(scope));
+    }
   };
 
-  // Read before the first write, so a failure here leaves everything as it was.
-  const overrides = await sastOverrides(execute, companyId);
-  const reenabled = [];
-  const warnings = [];
-  try {
-    if (rule.mode === 'DISABLED') {
-      await reenable(null);
-      reenabled.push({ level: 'company' });
-    }
-    for (const { assetId, branchId } of overrides) {
-      if (branchId != null) {
-        warnings.push(`Asset ${assetId} has a branch profile (branch ${branchId}) with its own SAST settings. If it disabled this rule, that setting stays and applies again to a future rule with the same id.`);
+  if (rule.mode === 'DISABLED') await clear({});
+  const assets = found.filter((o) => o.branchId == null);
+  const branches = found.filter((o) => o.branchId != null);
+  for (const scopes of [assets, branches]) {
+    // Reads run a few at a time so a company with many assets does not outlast the client's timeout.
+    const modes = await mapLimit(scopes, ASSET_READS_IN_PARALLEL, async ({ assetId, branchId }) => {
+      try {
+        const read = await run(execute, ASSET_RULE_MODE_QUERY, { companyId, assetId, branchId }, { companyId });
+        return modesOf(read?.astConfig?.config).get(id);
+      } catch {
+        return null; // unknown: reported as not cleared
       }
-    }
-    // An asset config comes merged with the company's, so it is read after the company write:
-    // an asset that only inherited "disabled" then reads "report" and is left alone. Reads run a
-    // few at a time so a company with many assets does not outlast the client's timeout.
-    const assetIds = overrides.filter((o) => o.branchId == null).map((o) => o.assetId);
-    const assetModes = await mapLimit(assetIds, ASSET_READS_IN_PARALLEL, async (assetId) => {
-      const data = await run(execute, ASSET_RULE_MODE_QUERY, { companyId, assetId }, { companyId });
-      return modesOf(data?.astConfig?.config).get(id);
     });
-    for (const [i, assetId] of assetIds.entries()) {
-      if (assetModes[i] === PLATFORM_MODE.DISABLED) {
-        await reenable(assetId);
-        reenabled.push({ level: 'asset', asset_id: Number(assetId) });
-      }
+    for (const [i, scope] of scopes.entries()) {
+      if (modes[i] === null) notCleared.push(levelLabel(scope));
+      else if (modes[i] === PLATFORM_MODE.DISABLED) await clear(scope);
     }
-
-    const data = await run(execute, DELETE_RULE_MUTATION, { input: { companyId, ruleId: id } }, { companyId });
-    const payload = data?.deleteAstCustomRule;
-    rejectOnPayloadErrors(payload?.errors, 'The platform rejected the deletion.');
-    if (payload?.success !== true) throw publicError(502, 'The platform did not confirm the deletion.');
-  } catch (err) {
-    // The rule still exists, but where it was disabled it now runs: say where.
-    if (reenabled.length) err.publicData = { ...err.publicData, rule_id: id, reenabled_before_failure: reenabled };
-    throw err;
   }
 
   const result = { deleted: true, rule_id: id };
-  if (reenabled.length) {
-    result.reenabled_before_delete = reenabled;
-    result.notes = ['The rule was enabled again where it was disabled before deleting it, so that setting does not carry over to a future rule created with the same id.'];
+  if (cleared.length) {
+    result.cleared_after_delete = cleared;
+    result.notes = ['Where the rule was disabled, that setting was set back to enabled after deleting it, so it does not carry over to a future rule created with the same id.'];
+  }
+  const warnings = [];
+  if (notCleared.length) {
+    result.not_cleared = notCleared;
+    warnings.push(`The rule was deleted, but the setting that may disable it could not be checked or cleared at: ${notCleared.map(describeLevel).join(', ')}. It applies again if a rule with the id ${id} is created: then enable it there with set_ast_rules_mode, or in the platform for a branch.`);
+  }
+  if (truncated) {
+    warnings.push(`The company has more than ${MAX_SCAN_CONFIG_PAGES * SCAN_CONFIGS_PER_PAGE} AST scan configs, and only the first ${MAX_SCAN_CONFIG_PAGES * SCAN_CONFIGS_PER_PAGE} were checked. An asset or branch beyond them that disabled this rule keeps that setting, and it applies again if a rule with the id ${id} is created.`);
   }
   if (warnings.length) result.warnings = warnings;
   return result;

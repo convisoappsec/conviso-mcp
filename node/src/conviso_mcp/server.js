@@ -13,7 +13,7 @@ import { executeMutationNeedsPolicy } from './operation_allowlist.js';
 import { TIMELINE_OBJECT_TYPES } from './timeline.js';
 import { OWNERSHIP_FILTERS, VISUALIZATION_KINDS, WIDGET_SIZES } from './custom_dashboards.js';
 import {
-  CUSTOM_RULE_PREFIX, CUSTOM_RULE_SEVERITIES, DEFAULT_RULES_LIMIT, MAX_RULE_ID_LENGTH, MAX_RULES_LIMIT, RULE_MODES,
+  CUSTOM_RULE_PREFIX, CUSTOM_RULE_SEVERITIES, DEFAULT_RULES_LIMIT, MAX_RULE_ID_LENGTH, MAX_RULES_LIMIT, MAX_STORED_RULE_ID_LENGTH, RULE_MODES,
   MAX_RULE_LANGUAGES, MAX_RULE_MESSAGE_LENGTH, ruleModeIds, validateCustomRule,
 } from './ast_rules.js';
 import pkg from '../../package.json' with { type: 'json' };
@@ -872,7 +872,7 @@ function buildServer() {
 
   tool('get_ast_rules', {
     title: 'List AST Rules',
-    desc: `List the SAST rules Conviso AST runs for a company (the rule catalog of DevSecOps > Scan Setup > AST Global Config > SAST > Rules): id, custom (created by the company), severity, languages and mode (${RULE_MODES.join(' or ')}). Without asset_id, the modes are the company defaults; with asset_id, the modes that apply to that asset, plus company_mode where the asset set its own. Optional filters: search (id substring), languages, severities, mode, custom; page and limit (default ${DEFAULT_RULES_LIMIT}, max ${MAX_RULES_LIMIT}). summary counts the whole catalog. Requires access to the AST settings of the company.`,
+    desc: `List the SAST rules Conviso AST runs for a company (the rule catalog of DevSecOps > Scan Setup > AST Global Config > SAST > Rules): id, custom (created by the company), severity, languages and mode (${RULE_MODES.join(' or ')}). Without asset_id, the modes are the company defaults; with asset_id, the modes that apply to that asset, plus company_mode where they differ from the company's (set on the asset itself or on its GitHub organization). sast_enabled false means SAST is switched off at that level and no rule runs, whatever its mode. Optional filters: search (id substring), languages, severities, mode, custom; page and limit (default ${DEFAULT_RULES_LIMIT}, max ${MAX_RULES_LIMIT}). summary counts the whole catalog. Requires access to the AST settings of the company.`,
     schema: z.object({
       company_id: z.number(),
       asset_id: z.number().optional(),
@@ -892,7 +892,7 @@ function buildServer() {
     schema: z.object({
       company_id: z.number(),
       asset_id: z.number().optional(),
-      rule_ids: z.array(z.string().min(1).max(MAX_RULE_ID_LENGTH)).min(1).max(500),
+      rule_ids: z.array(z.string().min(1).max(MAX_STORED_RULE_ID_LENGTH)).min(1).max(500),
       mode: z.enum(RULE_MODES),
     }),
     write: true,
@@ -903,7 +903,7 @@ function buildServer() {
 
   tool('create_ast_custom_rule', {
     title: 'Create AST Custom Rule',
-    desc: `Create a custom Semgrep rule for Conviso AST at company level. It is enabled and runs from the next scan of every asset that inherits the company SAST settings. Required: company_id, rule_id (stable and descriptive, e.g. python.print-detection: letters, digits, dots, hyphens and underscores; the ${CUSTOM_RULE_PREFIX} prefix is added when missing, every finding shows it, and the platform allows at most ${MAX_RULE_ID_LENGTH} characters with the prefix), languages (Semgrep language names, e.g. python, javascript, java), message (what the finding tells the developer) and severity (${CUSTOM_RULE_SEVERITIES.join(', ')}). Detection: at least one of pattern, patterns, pattern_either or pattern_regex, in Semgrep syntax (patterns and pattern_either take Semgrep operator lists, one operator per item with its hyphenated Semgrep name, e.g. [{"pattern": "eval(...)"}, {"pattern-not": "eval(\"1\")"}]); pattern_inside, pattern_not, pattern_not_inside and pattern_not_regex narrow it. Optional: metadata (e.g. {cwe: "CWE-79"}) and fix. Each detection field, metadata and fix may have up to 20000 characters. Clearly broken detection fields (unbalanced brackets in a code pattern, an unknown operator) are refused before anything is sent; the platform validates the rest and its errors come back in errors.`,
+    desc: `Create a custom Semgrep rule for Conviso AST at company level. It is enabled and runs from the next scan of every asset that inherits the company SAST settings. Required: company_id, rule_id (stable and descriptive, e.g. python.print-detection: letters, digits, dots, hyphens and underscores; the ${CUSTOM_RULE_PREFIX} prefix is added when missing, every finding shows it; at most ${MAX_RULE_ID_LENGTH} characters with the prefix, and not containing ".rules."), languages (Semgrep language names, e.g. python, javascript, typescript, java, go, csharp, generic; an unknown name is refused), message (what the finding tells the developer) and severity (${CUSTOM_RULE_SEVERITIES.join(', ')}). Detection: exactly one of pattern, patterns, pattern_either or pattern_regex, in Semgrep syntax. patterns and pattern_either take Semgrep operator lists, one operator per item with its hyphenated Semgrep name, e.g. [{"pattern": "eval(...)"}, {"pattern-not": "eval(\"1\")"}]; pattern_either items may only be pattern, patterns, pattern-either, pattern-inside or pattern-regex, so put negations and metavariable-* conditions in patterns. pattern_inside, pattern_not, pattern_not_inside and pattern_not_regex narrow the detection: they are added to a patterns list with it. Optional: metadata (e.g. {cwe: "CWE-79"}) and fix. Each detection field, metadata and fix may have up to 20000 characters. A rule the scanner rejects stops the scan of every rule of the company, so what it is known to reject (an unknown language, more than one detection, an operator out of place, a metavariable-* operator without its required keys, metavariable-name) and clearly broken patterns (unbalanced brackets, not checked for generic, regex and markup or config languages such as html, xml, dockerfile, yaml and json) are refused before anything is sent; the platform's own errors come back in errors.`,
     schema: z.object({
       company_id: z.number(),
       rule_id: z.string().min(1).max(MAX_RULE_ID_LENGTH),
@@ -914,9 +914,9 @@ function buildServer() {
       patterns: z.array(z.any()).optional(),
       pattern_either: z.array(z.any()).optional(),
       pattern_regex: z.string().optional(),
-      pattern_inside: z.any().optional(),
-      pattern_not: z.any().optional(),
-      pattern_not_inside: z.any().optional(),
+      pattern_inside: z.string().optional(),
+      pattern_not: z.string().optional(),
+      pattern_not_inside: z.string().optional(),
       pattern_not_regex: z.string().optional(),
       metadata: z.record(z.string(), z.any()).optional(),
       fix: z.string().optional(),
@@ -927,10 +927,10 @@ function buildServer() {
 
   tool('delete_ast_custom_rule', {
     title: 'Delete AST Custom Rule',
-    desc: 'Delete a custom SAST rule of a company (custom=true in get_ast_rules). Conviso rules cannot be deleted: disable them with set_ast_rules_mode. Where the rule is disabled, at company level or on assets with their own SAST settings, it is enabled again before the deletion, so that setting does not carry over to a future rule created with the same id. Required: company_id, rule_id. WARNING: cannot be undone.',
+    desc: 'Delete a custom SAST rule of a company (custom=true in get_ast_rules). Conviso rules cannot be deleted: disable them with set_ast_rules_mode. After the deletion, wherever the rule was disabled (company, assets and branches with their own SAST settings) that setting is set back to enabled, so it does not carry over to a future rule created with the same id; levels it could not clear come back in not_cleared. Required: company_id, rule_id. WARNING: cannot be undone.',
     schema: z.object({
       company_id: z.number(),
-      rule_id: z.string().min(1).max(MAX_RULE_ID_LENGTH),
+      rule_id: z.string().min(1).max(MAX_STORED_RULE_ID_LENGTH),
     }),
     write: true,
     destructive: true,
