@@ -175,7 +175,7 @@ function buildServer(credentials, { localFiles = false } = {}) {
 
   const server = new McpServer({
     name: pkg.name || 'conviso-mcp',
-    version: pkg.version || '0.13.0',
+    version: pkg.version || '0.14.0',
   }, { instructions: INSTRUCTIONS });
   const listed = [];
 
