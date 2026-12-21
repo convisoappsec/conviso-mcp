@@ -2,9 +2,11 @@ FROM node:22.23.4-alpine3.23
 
 WORKDIR /app
 
-COPY package.json ./
+# The lockfile pins every transitive dependency, so two builds of the same tag ship the
+# same code.
+COPY package.json package-lock.json ./
 
-RUN npm install --production --no-audit --no-fund
+RUN npm ci --omit=dev --no-audit --no-fund
 
 COPY src ./src
 
