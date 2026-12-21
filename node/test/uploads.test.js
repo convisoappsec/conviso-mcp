@@ -78,13 +78,21 @@ test('by default: the home folder, less ~/Library and ~/AppData, and the temp fo
   writeFileSync(join(home, 'Library', 'App', 'config.json'), '{}');
   writeFileSync(join(temp, 'shot.png'), 'png');
   writeFileSync(join(base, 'elsewhere.txt'), 'x');
-  const roots = await uploadRoots({}, { homedir: home, tmpdir: temp });
+  // Without the real /tmp: on Linux os.tmpdir() is /tmp, so base itself would be allowed.
+  const roots = await uploadRoots({}, { homedir: home, tmpdir: temp, systemTmp: null });
   assert.equal(roots.configured, false);
 
   assert.equal((await readUploadFile(join(home, 'Documents', 'report.pdf'), { roots })).contentType, 'application/pdf');
   assert.equal((await readUploadFile(join(temp, 'shot.png'), { roots })).filename, 'shot.png');
   await refused(readUploadFile(join(home, 'Library', 'App', 'config.json'), { roots }), 403, /not ~\/Library/);
   await refused(readUploadFile(join(base, 'elsewhere.txt'), { roots }), 403, /outside the folders uploads may come from/);
+});
+
+test('by default /tmp is a temp folder too, outside Windows', async () => {
+  const { roots } = await uploadRoots({}, { homedir: null, tmpdir: null });
+  const dirs = roots.map((r) => r.dir);
+  if (process.platform === 'win32') assert.deepEqual(dirs, []);
+  else assert.deepEqual(dirs, [realpathSync('/tmp')]);
 });
 
 test('every file is checked before any is read for sending, and at most 10 per call', async () => {

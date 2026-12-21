@@ -111,7 +111,13 @@ async function realDir(dir, fs) {
  * Configured: CONVISO_MCP_UPLOAD_DIRS, comma-separated absolute folders. Otherwise the home
  * folder (less where applications keep their data) and the temp folders.
  */
-export async function uploadRoots(env = process.env, { fs = fsp, homedir = os.homedir(), tmpdir = os.tmpdir() } = {}) {
+export async function uploadRoots(env = process.env, {
+  fs = fsp,
+  homedir = os.homedir(),
+  tmpdir = os.tmpdir(),
+  // /tmp too, where os.tmpdir() is elsewhere (macOS gives a folder under /var/folders).
+  systemTmp = process.platform === 'win32' ? null : '/tmp',
+} = {}) {
   const configured = String(env.CONVISO_MCP_UPLOAD_DIRS || '').split(',').map((s) => s.trim()).filter(Boolean);
   if (configured.length) {
     const roots = [];
@@ -125,7 +131,7 @@ export async function uploadRoots(env = process.env, { fs = fsp, homedir = os.ho
   const roots = [];
   const home = homedir && await realDir(homedir, fs);
   if (home) roots.push({ dir: home, except: [path.join(home, 'Library'), path.join(home, 'AppData')] });
-  for (const dir of [tmpdir, process.platform === 'win32' ? null : '/tmp']) {
+  for (const dir of [tmpdir, systemTmp]) {
     const real = dir && await realDir(dir, fs);
     if (real && !roots.some((r) => r.dir === real)) roots.push({ dir: real, except: [] });
   }
