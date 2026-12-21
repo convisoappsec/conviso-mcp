@@ -13,14 +13,12 @@ The server exposes the following tools to the LLM:
 | **General** | `get_companies` | List companies and associated IDs. |
 | **General** | `get_company_info` | Plan details, integrations, and company branding info. |
 | **Vulnerabilities** | `get_issues` | List vulnerabilities for a company, filterable by project, asset, severity, status, dates and more. |
-| **Vulnerabilities** | `get_issue` | Technical details, including **code snippets** and raw requests/responses. |
+| **Vulnerabilities** | `get_issue` | Technical details, including **code snippets** and raw requests/responses, and the issue's Platform link (`url`). |
 | **Vulnerabilities** | `get_top_vulnerabilities` | Risk overview (vulnerability count by severity). |
 | **Management** | `get_projects` | List active security projects. |
-| **Management** | `get_project` | Get specific project in Conviso Platform by project ID. |
+| **Management** | `get_project` | Get specific project in Conviso Platform by project ID, with its Platform link (`url`). |
 | **Assets** | `get_assets` | List assets mapped within the platform. |
 | **Assets** | `get_asset` | Get asset in Conviso Platform by asset ID. |
-| **Utilities** | `create_issue_url` | Generates a direct link to the specific issue on the Conviso Platform. |
-| **Utilities** | `create_project_url` | Generates a direct link to the specific project on the Conviso Platform. |
 | **Metrics** | `get_mttr_over_time` | Get Mean Time To Resolution (MTTR) metrics over time for a company. Returns resolution times by severity level. |
 | **Metrics** | `get_overall_risk_score_history` | Get overall risk score history for a company, including current score and difference from last period. |
 | **Users** | `get_users` | List the users who have access to a company, including direct access profile and teams (with team profiles). Requires permission to view users in the company. |
@@ -28,7 +26,7 @@ The server exposes the following tools to the LLM:
 | **Requirements**  | `get_requirements` / `get_requirement` / `get_project_requirements` / `get_project_requirement_activities` | Browse requirements/checklists and the instantiated activities of a requirement within a project. When only the project is known, use `get_project_requirements` first to discover the required `project_requirement_id`. |
 | **Evidence files**  | `get_activity_attachments` / `read_activity_attachment` | List the evidence files attached to a requirement activity, then read one: images come back as image content, PDFs as extracted text per page, text files as text. Use `get_project_requirement_activities` with `has_attachments=true` to find activities with files. |
 | **History**  | `get_object_timeline` | Change history (who changed what and when) of a project, requirement activity, issue, asset, ticket, threat-model artifact or pentest artifact, normalized to one event format. |
-| **Metrics Studio** | `get_custom_dashboard_catalog` / `get_custom_dashboards` / `get_custom_dashboard` | The Metrics Studio catalog (metrics, how each can be grouped, filtered and shown), and the custom dashboards the API key user can open, with their definition. |
+| **Metrics Studio** | `get_custom_dashboard_catalog` / `get_custom_dashboards` / `get_custom_dashboard` | The Metrics Studio catalog (what each metric measures; with `metrics`, how those can be grouped, filtered and shown), and the custom dashboards the API key user can open, with their definition. |
 | **Applications** | `get_applications` / `get_application` | List or fetch applications and their assets. |
 | **Scans**  | `get_scan_histories` / `get_asset_scans_count` | Scan execution history and coverage counts. |
 | **Supply chain**  | `get_sbom_components` | SBOM / dependency components per company. |
@@ -80,8 +78,9 @@ authorization boundary; normal API authorization remains enforced by the Conviso
 "critical and high vulnerabilities still open, by severity and by team, the MTTR of the last
 quarter and the list of overdue ones":
 
-1. `get_custom_dashboard_catalog({ company_id })` returns every metric with the filters, groupings
-   and visualizations it accepts.
+1. `get_custom_dashboard_catalog({ company_id })` lists what each metric measures. Called again
+   with `metrics: ["issues.count@1", ...]`, it returns the filters, groupings and visualizations
+   those metrics accept, and the values of the dimensions they group by.
 2. The model turns each request into a widget: `{ title, metric: "issues.count",
    visualization: "BAR", groupBy: ["severity"], filters: { statuses: ["IDENTIFIED"] } }`.
    Widget keys, each metric's time basis and the 12-column layout are filled in, in the order
@@ -250,6 +249,24 @@ chat with no change there. Deploys follow the platform-backend flow, driven by p
 Only changes to what goes into the image (`node/src`, `package.json`, the lockfile,
 `Dockerfile`) deploy: each deploy restarts the chat's pod and the conversations open on it.
 Store releases (npm, `.mcpb`, Cursor) are separate and keep their own `vX.Y.Z` tags.
+
+### Fewer tokens per message
+
+Clients that load every tool definition up front (Claude Desktop, Cursor and most others) send
+all of them to the model with every message. These variables, also in the Claude Desktop
+bundle settings, leave out what a user does not need:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CONVISO_MCP_READ_ONLY` | off | `true` leaves out every tool that writes (and `list_mutations`/`describe_mutation`): 38 tools instead of 51, about 40% fewer definition tokens |
+| `CONVISO_MCP_TOOLSETS` | all | Comma-separated groups to offer: `issues`, `projects`, `requirements`, `assets`, `scans`, `metrics`, `dashboards`, `tickets`, `users`, `timeline`, `pentest`, `threat_model`, `mutations`. `core` (companies, today's date, company of an object) is always on |
+| `CONVISO_MCP_ALWAYS_LOAD` | none | Claude Code defers MCP tools behind its tool search. Tools named here (e.g. `get_companies,get_issues`) are loaded up front instead: one search less for the tools you use most, their definitions on every message |
+
+Results are also kept small: list tools return 10 to 25 items per page by default and at most
+100, `metadata.totalCount` counts every match so the model need not page through to count,
+empty fields are left out, fields equal in every item of a page come once in `same_for_all`,
+and long texts (requirement descriptions in a list, PDF text) are cut with the way to read the
+rest.
 
 ### 4. Verification
 

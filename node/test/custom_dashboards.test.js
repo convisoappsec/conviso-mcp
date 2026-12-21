@@ -11,6 +11,8 @@ import {
   packLayout,
   parseMetricRef,
   summarizeCatalog,
+  catalogOverview,
+  catalogDetail,
   summarizePreview,
   updateCustomDashboard,
   widgetKey,
@@ -563,4 +565,25 @@ test('GraphQLClient: the catalog cache belongs to one client, and links use the 
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('the catalog comes in two steps: what each metric measures, then the full entry of the chosen ones', () => {
+  const full = summarizeCatalog(CATALOG);
+  const overview = catalogOverview(full);
+  assert.ok(overview.metrics.length === full.metrics.length);
+  for (const m of overview.metrics) {
+    assert.deepEqual(Object.keys(m).filter((k) => !['metric', 'label', 'description', 'time_basis'].includes(k)), []);
+  }
+  assert.equal(overview.dimensions, undefined);
+  assert.match(overview.next_step, /metrics/);
+  assert.ok(JSON.stringify(overview).length < JSON.stringify(full).length);
+
+  const detail = catalogDetail(full, ['issues.count', 'issues.created@1', 'nope.metric']);
+  assert.deepEqual(detail.metrics.map((m) => m.metric), ['issues.count@1', 'issues.created@1']);
+  assert.deepEqual(detail.metrics[0], full.metrics.find((m) => m.metric === 'issues.count@1'), 'a chosen metric comes whole');
+  assert.deepEqual(detail.unknown_metrics, ['nope.metric']);
+  const used = new Set(detail.metrics.flatMap((m) => m.groupings.flat()));
+  assert.ok(detail.dimensions.every((d) => used.has(d.key)), 'only the dimensions the chosen metrics group by');
+  assert.ok(detail.widget_sizes.FULL);
+  assert.ok(detail.how_to_read.length);
 });

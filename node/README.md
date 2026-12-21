@@ -13,14 +13,12 @@ The server exposes the following tools to the LLM (see `node/manifest.json` for 
 | **General** | `get_companies` | List companies and associated IDs. |
 | **General** | `get_company_info` | Plan details, integrations, and company branding info. |
 | **Vulnerabilities** | `get_issues` | List vulnerabilities by company or project. |
-| **Vulnerabilities** | `get_issue` | Technical details, including **code snippets** and raw requests/responses. |
+| **Vulnerabilities** | `get_issue` | Technical details, including **code snippets** and raw requests/responses, and the issue's Platform link (`url`). |
 | **Vulnerabilities** | `get_top_vulnerabilities` | Risk overview (vulnerability count by severity). |
 | **Management** | `get_projects` | List active security projects. |
-| **Management** | `get_project` | Get specific project in Conviso Platform by project ID. |
+| **Management** | `get_project` | Get specific project in Conviso Platform by project ID, with its Platform link (`url`). |
 | **Assets** | `get_assets` | List assets mapped within the platform. |
 | **Assets** | `get_asset` | Get asset in Conviso Platform by asset ID. |
-| **Utilities** | `create_issue_url` | Generates a direct link to the specific issue on the Conviso Platform. |
-| **Utilities** | `create_project_url` | Generates a direct link to the specific project on the Conviso Platform. |
 | **Utilities** | `get_today_date` | Return current day/month/year (utility). |
 | **Metrics** | `get_mttr_over_time` | Get Mean Time To Resolution (MTTR) metrics over time for a company. Returns resolution times by severity level. |
 | **Metrics** | `get_overall_risk_score_history` | Get overall risk score history for a company, including current score and difference from last period. |
@@ -29,7 +27,7 @@ The server exposes the following tools to the LLM (see `node/manifest.json` for 
 | **Requirements** | `get_requirements` / `get_requirement` / `get_project_requirements` / `get_project_requirement_activities` | Browse requirements/checklists and the instantiated activities of a requirement within a project. When only the project is known, use `get_project_requirements` first to discover the required `project_requirement_id`. |
 | **Evidence files** | `get_activity_attachments` / `read_activity_attachment` | List the evidence files attached to a requirement activity, then read one: images come back as image content, PDFs as extracted text per page, text files as text. Use `get_project_requirement_activities` with `has_attachments=true` to find activities with files. |
 | **History** | `get_object_timeline` | Change history (who changed what and when) of a project, requirement activity, issue, asset, ticket, threat-model artifact or pentest artifact, normalized to one event format. |
-| **Metrics Studio** | `get_custom_dashboard_catalog` / `get_custom_dashboards` / `get_custom_dashboard` | The Metrics Studio catalog (metrics, how each can be grouped, filtered and shown), and the custom dashboards the API key user can open, with their definition. |
+| **Metrics Studio** | `get_custom_dashboard_catalog` / `get_custom_dashboards` / `get_custom_dashboard` | The Metrics Studio catalog (what each metric measures; with `metrics`, how those can be grouped, filtered and shown), and the custom dashboards the API key user can open, with their definition. |
 | **Applications** | `get_applications` / `get_application` | List or fetch applications and their assets. |
 | **Scans** | `get_scan_histories` / `get_asset_scans_count` | Scan execution history and coverage counts. |
 | **Supply chain** | `get_sbom_components` | SBOM / dependency components per company. |

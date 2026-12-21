@@ -679,8 +679,47 @@ export async function previewDefinition(execute, companyId, definition, { concur
 
 // --- Tool entry points --------------------------------------------------------------
 
-export async function getCustomDashboardCatalog(execute, { company_id }, { cache } = {}) {
-  return summarizeCatalog(await fetchCatalog(execute, company_id, { cache }));
+/**
+ * The catalog in two steps, so a client does not receive all of it (about 39k characters)
+ * to build one widget: without metric ids, what each metric measures; with them, the full
+ * entry of those metrics and only the dimensions their groupings use.
+ */
+export function catalogOverview(summary) {
+  return {
+    definition_version: summary.definition_version,
+    metrics: summary.metrics.map((m) => compact({
+      metric: m.metric,
+      label: m.label,
+      description: m.description,
+      time_basis: m.time_basis,
+    })),
+    next_step: 'Call again with metrics = the metric ids you will use, to get their filters, groupings (allowed groupBy), visualizations, parameters, max_limit, record_list_columns, semantics and the values of the dimensions they group by.',
+  };
+}
+
+const metricKeyOf = (ref) => String(ref).trim().split('@')[0];
+
+export function catalogDetail(summary, ids) {
+  const wanted = ids.map((id) => String(id).trim()).filter(Boolean);
+  const matches = (m, id) => m.metric === id || metricKeyOf(m.metric) === metricKeyOf(id);
+  const metrics = summary.metrics.filter((m) => wanted.some((id) => matches(m, id)));
+  const unknown = wanted.filter((id) => !summary.metrics.some((m) => matches(m, id)));
+  const used = new Set(metrics.flatMap((m) => (m.groupings || []).flat()).filter((k) => typeof k === 'string'));
+  return compact({
+    definition_version: summary.definition_version,
+    metrics,
+    unknown_metrics: unknown.length ? unknown : undefined,
+    dimensions: summary.dimensions.filter((d) => used.has(d.key)),
+    vocabularies: summary.vocabularies,
+    limits: summary.limits,
+    widget_sizes: summary.widget_sizes,
+    how_to_read: summary.how_to_read,
+  });
+}
+
+export async function getCustomDashboardCatalog(execute, { company_id, metrics }, { cache } = {}) {
+  const summary = summarizeCatalog(await fetchCatalog(execute, company_id, { cache }));
+  return Array.isArray(metrics) && metrics.length ? catalogDetail(summary, metrics) : catalogOverview(summary);
 }
 
 export async function listCustomDashboards(execute, { company_id, search, ownership, page = 1, limit = 25 } = {}, { appUrl } = {}) {
