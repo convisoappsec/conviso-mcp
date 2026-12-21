@@ -66,8 +66,8 @@ test('server boots on stdio and lists all tools', async () => {
   const tools = await handshake();
   const names = tools.map((t) => t.name);
 
-  assert.equal(names.length, 51, `expected 51 tools, got ${names.length}: ${names.join(',')}`);
-  for (const required of ['get_companies', 'get_company_id_from_object', 'get_issues', 'list_mutations', 'describe_mutation', 'execute_mutation', 'run_dast', 'get_tickets', 'get_project_types', 'get_project_requirement_activities', 'get_activity_attachments', 'read_activity_attachment', 'get_object_timeline', 'get_custom_dashboard_catalog', 'get_custom_dashboards', 'get_custom_dashboard', 'create_custom_dashboard', 'update_custom_dashboard', 'get_users']) {
+  assert.equal(names.length, 53, `expected 53 tools, got ${names.length}: ${names.join(',')}`);
+  for (const required of ['get_companies', 'get_company_id_from_object', 'get_issues', 'list_mutations', 'describe_mutation', 'execute_mutation', 'run_dast', 'get_tickets', 'get_project_types', 'get_project_requirement_activities', 'get_activity_attachments', 'read_activity_attachment', 'get_object_timeline', 'get_custom_dashboard_catalog', 'get_custom_dashboards', 'get_custom_dashboard', 'create_custom_dashboard', 'update_custom_dashboard', 'get_users', 'get_branches', 'upload_attachment']) {
     assert.ok(names.includes(required), `missing tool ${required}`);
   }
   // Consolidated away in v0.6.0 — must not resurface.
@@ -137,6 +137,33 @@ test('server boots on stdio and lists all tools', async () => {
     assert.ok(users.inputSchema.properties[opt], `get_users missing ${opt}`);
   }
   assert.match(users.description, /requires permission to view users/i);
+
+  // Branches: the reads that depend on one can name it, and say what they read without it.
+  const branches = tools.find((t) => t.name === 'get_branches');
+  assert.equal(branches.annotations.readOnlyHint, true);
+  assert.deepEqual(branches.inputSchema.required, ['company_id', 'asset_id']);
+  const issues = tools.find((t) => t.name === 'get_issues');
+  assert.equal(issues.inputSchema.properties.branches.type, 'array');
+  assert.equal(issues.inputSchema.properties.all_branches.type, 'boolean');
+  assert.match(issues.description, /default branch/);
+  assert.ok(tools.find((t) => t.name === 'get_scan_histories').inputSchema.properties.branches);
+  assert.ok(tools.find((t) => t.name === 'get_sbom_components').inputSchema.properties.branch_id);
+  assert.ok(tools.find((t) => t.name === 'create_source_code_vulnerability').inputSchema.properties.branch_id);
+  for (const name of ['get_top_vulnerabilities', 'get_mttr_over_time']) {
+    assert.match(tools.find((t) => t.name === name).description, /only their default branch/, name);
+  }
+
+  // Uploads (stdio): a write that reads local files, under rules the description states.
+  const upload = tools.find((t) => t.name === 'upload_attachment');
+  assert.equal(upload.annotations.readOnlyHint, false);
+  assert.equal(upload.annotations.destructiveHint, false);
+  assert.deepEqual(upload.inputSchema.required, ['company_id', 'target', 'target_id', 'file_paths']);
+  assert.deepEqual(upload.inputSchema.properties.target.enum, ['issue', 'project', 'activity']);
+  assert.equal(upload.inputSchema.properties.file_paths.maxItems, 10);
+  assert.match(upload.description, /hidden files and folders are refused/);
+  assert.match(upload.description, /asked to send/);
+  const status = tools.find((t) => t.name === 'change_issue_status');
+  assert.equal(status.inputSchema.properties.evidence_files.type, 'array');
   // Backend model name must not leak into the tool vocabulary.
   assert.ok(!names.some((n) => /portal/.test(n)), 'no tool should be named after PortalUser');
 });
@@ -166,9 +193,9 @@ test('tools/list carries no JSON Schema noise and every page size is capped', as
 test('CONVISO_MCP_READ_ONLY and CONVISO_MCP_TOOLSETS narrow the tools offered', async () => {
   const readOnly = await handshake({ CONVISO_MCP_READ_ONLY: 'true' });
   const names = readOnly.map((t) => t.name);
-  assert.equal(names.length, 38, names.join(','));
+  assert.equal(names.length, 39, names.join(','));
   assert.ok(readOnly.every((t) => t.annotations.readOnlyHint === true));
-  for (const gone of ['execute_mutation', 'list_mutations', 'describe_mutation', 'create_custom_dashboard', 'change_issue_status']) {
+  for (const gone of ['execute_mutation', 'list_mutations', 'describe_mutation', 'create_custom_dashboard', 'change_issue_status', 'upload_attachment']) {
     assert.ok(!names.includes(gone), `${gone} must not be offered read-only`);
   }
 
