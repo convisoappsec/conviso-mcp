@@ -24,7 +24,8 @@ const MB = 1024 * 1024;
 export const DEFAULT_MAX_ATTACHMENT_BYTES = 20 * MB;
 // Clients reject images over 5 MB once base64-encoded (4/3 growth) — keep a margin.
 export const MAX_INLINE_IMAGE_BYTES = 3_750_000;
-export const DEFAULT_MAX_CHARS = 50_000;
+// About 8k tokens: under the 10k-token size at which Claude Code warns about a tool result.
+export const DEFAULT_MAX_CHARS = 30_000;
 export const HISTORY_PAGE_SIZE = 100; // backend max_limit for history pagination
 export const MAX_HISTORY_PAGES = 10;
 const PRESIGNED_URL_TTL_SECONDS = 300;
