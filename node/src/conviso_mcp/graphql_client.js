@@ -192,6 +192,9 @@ const GraphQLFieldTemplates = {
         asset {
             id
             name
+            company {
+                id
+            }
         }
         project {
             id

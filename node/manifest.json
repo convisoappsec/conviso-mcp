@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "conviso-mcp",
   "display_name": "Conviso MCP Server",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Read and write Conviso Platform data (companies, projects, issues, assets, tickets, requirements and activity evidence files, applications, scans, supply chain, AI-pentest, threat modeling, object timelines, Metrics Studio dashboards) from MCP clients.",
   "long_description": "This MCP server exposes the Conviso Platform to MCP clients. It provides read tools for companies, projects, issues, assets, tickets, requirements, applications, scan histories, SBOM/supply-chain components, AI-pentest artifacts/executions and threat-model artifacts, the evidence files attached to requirement activities (PDF text, images, text files) and the change timeline of projects, activities, issues, assets, tickets, threat models and pentests, plus write tools: a generic allowlisted mutation engine (list/describe/execute), curated shortcuts for the most common writes (change issue status, create vulnerabilities/projects/assets/tickets, run DAST, trigger AI-pentest) and Metrics Studio tools that build custom dashboards from a description of what to show (catalog, list, read, create and update, with a dry run that computes every widget before saving).",
   "author": {
@@ -26,7 +26,9 @@
         "${__dirname}/src/conviso_mcp/server.js"
       ],
       "env": {
-        "CONVISO_API_KEY": "${user_config.api_key}"
+        "CONVISO_API_KEY": "${user_config.api_key}",
+        "CONVISO_MCP_READ_ONLY": "${user_config.read_only}",
+        "CONVISO_MCP_TOOLSETS": "${user_config.toolsets}"
       }
     }
   },
@@ -74,14 +76,6 @@
     {
       "name": "get_assets",
       "description": "Return a paginated list of assets for a company, with rich filtering and sorting."
-    },
-    {
-      "name": "create_project_url",
-      "description": "Return a direct URL to open a project in the Conviso Platform for quick navigation."
-    },
-    {
-      "name": "create_issue_url",
-      "description": "Return a direct URL to open a specific issue in the Conviso Platform for triage or review."
     },
     {
       "name": "get_mttr_over_time",
@@ -225,7 +219,7 @@
     },
     {
       "name": "get_custom_dashboard_catalog",
-      "description": "Metrics Studio catalog: every metric a custom dashboard widget can show, with the filters, groupings and visualizations it accepts, plus dimensions, vocabularies and limits."
+      "description": "Metrics Studio catalog: what each metric measures, and, for the metrics asked for, how they can be filtered, grouped and shown."
     },
     {
       "name": "get_custom_dashboards",
@@ -275,6 +269,20 @@
       "description": "Your Conviso Platform API key",
       "sensitive": true,
       "required": true
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only",
+      "description": "Offer only the tools that read: the AI receives about 40% fewer tool definitions with every message.",
+      "default": false,
+      "required": false
+    },
+    "toolsets": {
+      "type": "string",
+      "title": "Toolsets",
+      "description": "Comma-separated groups of tools to offer (issues, projects, requirements, assets, scans, metrics, dashboards, tickets, users, timeline, pentest, threat_model, mutations). Empty offers them all.",
+      "default": "",
+      "required": false
     }
   }
 }
