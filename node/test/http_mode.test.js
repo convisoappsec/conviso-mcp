@@ -264,6 +264,21 @@ test('HTTP: tools/list answers without a prior initialize, as plain JSON', async
   }
 });
 
+test('HTTP: no tool reads files from the server, which is not the user\'s computer', async () => {
+  const srv = await startServer({ CONVISO_API_KEY: 'env-key' });
+  try {
+    const { body } = await rpc(srv.url, 'tools/list', {});
+    const names = body.result.tools.map((t) => t.name);
+    assert.ok(!names.includes('upload_attachment'));
+    assert.ok(names.includes('get_branches'));
+    const status = body.result.tools.find((t) => t.name === 'change_issue_status');
+    assert.equal('evidence_files' in status.inputSchema.properties, false);
+    assert.doesNotMatch(status.description, /evidence_files/);
+  } finally {
+    srv.stop();
+  }
+});
+
 test('HTTP: X-Api-Key reaches the Platform as X-Api-Key, at CONVISO_BASE_URL', async () => {
   const srv = await startServer();
   try {

@@ -47,7 +47,7 @@
     },
     {
       "name": "get_issues",
-      "description": "List vulnerabilities for a company with rich filtering (project, asset, severity, status, SLA, dates, assignee) and sorting."
+      "description": "List vulnerabilities for a company with rich filtering (project, asset, branch, severity, status, SLA, dates, assignee) and sorting."
     },
     {
       "name": "get_top_vulnerabilities",
@@ -72,6 +72,10 @@
     {
       "name": "get_asset",
       "description": "Fetch information about a specific asset by its ID."
+    },
+    {
+      "name": "get_branches",
+      "description": "List the branches of a repository asset, with the pending vulnerabilities by severity on each."
     },
     {
       "name": "get_assets",
@@ -190,6 +194,10 @@
       "description": "Curated shortcut: change an issue/vulnerability status."
     },
     {
+      "name": "upload_attachment",
+      "description": "Upload files from this computer to a vulnerability, a project or a requirement activity in the Conviso Platform."
+    },
+    {
       "name": "create_source_code_vulnerability",
       "description": "Curated shortcut: create a manual source-code (SAST-style) vulnerability on an asset."
     },
@@ -280,7 +288,7 @@
     "toolsets": {
       "type": "string",
       "title": "Toolsets",
-      "description": "Comma-separated groups of tools to offer (issues, projects, requirements, assets, scans, metrics, dashboards, tickets, users, timeline, pentest, threat_model, mutations). Empty offers them all.",
+      "description": "Comma-separated groups of tools to offer (issues, projects, requirements, assets, scans, metrics, dashboards, tickets, users, timeline, pentest, threat_model, mutations, uploads). Empty offers them all.",
       "default": "",
       "required": false
     }

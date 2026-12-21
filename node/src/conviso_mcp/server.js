@@ -16,6 +16,8 @@ import { TIMELINE_OBJECT_TYPES } from './timeline.js';
 import { OWNERSHIP_FILTERS, VISUALIZATION_KINDS, WIDGET_SIZES } from './custom_dashboards.js';
 import { cleanJsonSchema, compactMttr, compactResult, truncateListDescriptions, LIST_DESCRIPTION_CHARS } from './compact.js';
 import { toolFilterFromEnv } from './toolsets.js';
+import { maxAttachmentBytes } from './attachments.js';
+import { MAX_UPLOAD_FILES, UPLOAD_TARGETS, assertUploadArgs } from './uploads.js';
 import pkg from '../../package.json' with { type: 'json' };
 
 console.error('[+] Starting Conviso MCP Server (MCP SDK)');
@@ -164,8 +166,11 @@ const DASHBOARD_FIELDS = {
  *
  * credentials: whose identity every tool call carries to the Platform — the API key from
  * the environment on stdio, or what the HTTP request presented (see http_auth.js).
+ * localFiles: the tools may read files from this machine (uploads). Only on stdio, where
+ * the server runs on the user's own computer; in HTTP mode (the chat's sidecar) a path would
+ * name a file in the server's container.
  */
-function buildServer(credentials) {
+function buildServer(credentials, { localFiles = false } = {}) {
   const gql = new GraphQLClient(GRAPHQL_URL, credentials, { appUrl: BASE_URL });
 
   const server = new McpServer({
@@ -211,6 +216,11 @@ function buildServer(credentials) {
     listed.push({ name, description: desc, schema, annotations, _meta });
   }
 
+  // What every tool that reads local files says about them. The folder rules (uploads.js)
+  // are left to the refusal, which names them: here they would cost every message.
+  const FILE_RULES = `absolute paths, up to ${MAX_UPLOAD_FILES} files of up to ${Math.round(maxAttachmentBytes() / (1024 * 1024))} MB each; `
+    + 'hidden files and folders are refused. Send only files the user asked to send.';
+
   /**
    * READS — companies, issues, projects, assets, metrics
    */
@@ -244,7 +254,7 @@ function buildServer(credentials) {
 
   tool('get_issue', {
     title: 'Issue Details',
-    desc: 'Get one issue/vulnerability in full, with url (its Platform link). return_vulnerable_data=true adds raw requests/responses and vulnerable code snippets (may contain sensitive data).',
+    desc: 'Get one issue/vulnerability in full, with its branch and url (its Platform link). return_vulnerable_data=true adds raw requests/responses and vulnerable code snippets (may contain sensitive data).',
     schema: z.object({
       id: z.number(),
       return_vulnerable_data: z.boolean().optional(),
@@ -259,7 +269,7 @@ function buildServer(credentials) {
 
   tool('get_issues', {
     title: 'List Issues',
-    desc: `List a company's vulnerabilities, 10 per page by default. Filters: search (title contains), project_id, asset_id, severities (${SEVERITIES}), statuses (${ISSUE_STATUSES}), sla_states (ON_TRACK, APPROACHING, BREACHED, RESOLVED, NOT_TRACKED, NOT_PARAMETERIZED), created_after/created_before (YYYY-MM-DD; get_today_date gives today), assignee_emails, extra_filters (raw IssuesFiltersInput keys such as cves, categories, businessImpact). sort_by RISK_SCORE, SEVERITY, ID, CREATED_AT, UPDATED_AT or SLA_DUE_AT, with order ASC|DESC. url_pattern builds each issue's Platform link.`,
+    desc: `List a company's vulnerabilities, 10 per page by default. Filters: search (title contains), project_id, asset_id, severities (${SEVERITIES}), statuses (${ISSUE_STATUSES}), sla_states (ON_TRACK, APPROACHING, BREACHED, RESOLVED, NOT_TRACKED, NOT_PARAMETERIZED), created_after/created_before (YYYY-MM-DD; get_today_date gives today), assignee_emails, branches (names, from get_branches) or all_branches=true (otherwise a repository asset shows only its default branch), extra_filters (raw IssuesFiltersInput keys such as cves, categories, businessImpact). sort_by RISK_SCORE, SEVERITY, ID, CREATED_AT, UPDATED_AT or SLA_DUE_AT, with order ASC|DESC. url_pattern builds each issue's Platform link.`,
     schema: z.object({
       company_id: z.number(),
       page: PAGE(),
@@ -273,6 +283,8 @@ function buildServer(credentials) {
       created_after: z.string().optional(),
       created_before: z.string().optional(),
       assignee_emails: z.array(z.string()).optional(),
+      branches: z.array(z.string()).optional(),
+      all_branches: z.boolean().optional(),
       sort_by: z.string().optional(),
       order: z.string().optional(),
       extra_filters: z.record(z.string(), z.any()).optional(),
@@ -280,7 +292,7 @@ function buildServer(credentials) {
   }, ({
     company_id, page = 1, limit = 10, project_id, asset_id, search = '',
     severities, statuses, sla_states, created_after, created_before,
-    assignee_emails, sort_by, order = 'DESC', extra_filters,
+    assignee_emails, branches, all_branches, sort_by, order = 'DESC', extra_filters,
   }) => withUrlPattern('issues', issueUrl(company_id, '{id}'), gql.getIssues(company_id, {
     page,
     limit,
@@ -293,6 +305,8 @@ function buildServer(credentials) {
     createdAfter: created_after,
     createdBefore: created_before,
     assigneeEmails: assignee_emails,
+    branchNames: branches,
+    allBranches: all_branches,
     sortBy: sort_by,
     order,
     extraFilters: extra_filters,
@@ -300,7 +314,7 @@ function buildServer(credentials) {
 
   tool('get_top_vulnerabilities', {
     title: 'Top Vulnerabilities',
-    desc: `Vulnerability counts grouped by title/severity for a company (risk overview). Optional filters: severities (${SEVERITIES}), statuses (${ISSUE_STATUSES}), asset_ids, asset_tags, created_after/created_before (YYYY-MM-DD).`,
+    desc: `Vulnerability counts grouped by title/severity for a company (risk overview). Optional filters: severities (${SEVERITIES}), statuses (${ISSUE_STATUSES}), asset_ids, asset_tags, created_after/created_before (YYYY-MM-DD). Repository assets count only their default branch.`,
     schema: z.object({
       company_id: z.number(),
       severities: z.array(z.string()).optional(),
@@ -377,9 +391,20 @@ function buildServer(credentials) {
 
   tool('get_asset', {
     title: 'Asset Details',
-    desc: 'Get an asset by ID.',
+    desc: 'Get an asset by ID, with its default branch if it is a repository.',
     schema: z.object({ asset_id: z.number() }),
   }, ({ asset_id }) => gql.get_asset_by_id(asset_id));
+
+  tool('get_branches', {
+    title: 'List Branches',
+    desc: 'A repository asset\'s branches, 30 per page by default: id, name, default (the default branch), synthetic (a placeholder no scan reported yet) and pending_vulnerabilities by severity. Names go in branches of get_issues and get_scan_histories; ids in branch_id of get_sbom_components and create_source_code_vulnerability.',
+    schema: z.object({
+      company_id: z.number(),
+      asset_id: z.number(),
+      page: PAGE(),
+      limit: LIMIT(),
+    }),
+  }, ({ company_id, asset_id, page, limit }) => gql.get_branches(company_id, { assetId: asset_id, page, limit }));
 
   tool('get_assets', {
     title: 'List Assets',
@@ -422,7 +447,7 @@ function buildServer(credentials) {
 
   tool('get_mttr_over_time', {
     title: 'MTTR Over Time',
-    desc: 'Mean Time To Resolution (days) over a date range, by severity: the value for the whole period and the days it changed. Optional filters: severities, statuses, asset_ids, asset_tags.',
+    desc: 'Mean Time To Resolution (days) over a date range, by severity: the value for the whole period and the days it changed. Optional filters: severities, statuses, asset_ids, asset_tags. Repository assets count only their default branch.',
     schema: z.object({
       company_id: z.number(),
       start_date: z.string(),
@@ -607,16 +632,17 @@ function buildServer(credentials) {
 
   tool('get_scan_histories', {
     title: 'List Scan Histories',
-    desc: 'List scan executions for a company (status, integration, duration, vulnerability counts). Optional: asset_ids, filters (raw ScansHistoriesFiltersInput).',
+    desc: 'List scan executions for a company (status, integration, branch, duration, vulnerability counts). Optional: asset_ids, branches (exact names), filters (raw ScansHistoriesFiltersInput).',
     schema: z.object({
       company_id: z.number(),
       asset_ids: z.array(z.number()).optional(),
+      branches: z.array(z.string()).optional(),
       page: PAGE(),
       limit: LIMIT(),
       filters: z.record(z.string(), z.any()).optional(),
     }),
-  }, ({ company_id, asset_ids, page, limit, filters }) =>
-    gql.get_scan_histories(company_id, { assetIds: asset_ids, page, limit, filters }));
+  }, ({ company_id, asset_ids, branches, page, limit, filters }) =>
+    gql.get_scan_histories(company_id, { assetIds: asset_ids, branchNames: branches, page, limit, filters }));
 
   tool('get_asset_scans_count', {
     title: 'Asset Scans Count',
@@ -626,14 +652,16 @@ function buildServer(credentials) {
 
   tool('get_sbom_components', {
     title: 'List SBOM Components',
-    desc: 'List SBOM / supply-chain components (name, version, technology, package manager, license, issues by severity). Optional: search (raw SbomComponentSearchInput).',
+    desc: 'List SBOM / supply-chain components (name, version, technology, package manager, license, issues by severity, branch). Optional: branch_id (from get_branches; default: each repository\'s default branch), search (raw SbomComponentSearchInput).',
     schema: z.object({
       company_id: z.number(),
       page: PAGE(),
       limit: LIMIT(),
+      branch_id: z.number().optional(),
       search: z.record(z.string(), z.any()).optional(),
     }),
-  }, ({ company_id, page, limit, search }) => gql.get_sbom_components(company_id, { page, limit, search }));
+  }, ({ company_id, page, limit, branch_id, search }) =>
+    gql.get_sbom_components(company_id, { page, limit, search, branchId: branch_id }));
 
   tool('get_pentest_artifacts', {
     title: 'List Pentest Artifacts',
@@ -732,20 +760,42 @@ function buildServer(credentials) {
 
   tool('change_issue_status', {
     title: 'Change Issue Status',
-    desc: `Change an issue's status. Required: company_id and issue_id; if only issue_id is known, call get_company_id_from_object first. status: one of ${ISSUE_STATUSES}. Optional reason; extra = advanced ChangeIssueStatusInput fields (e.g. riskAcceptedUntil).`,
+    desc: `Change an issue's status. Required: company_id and issue_id; if only issue_id is known, call get_company_id_from_object first. status: one of ${ISSUE_STATUSES}. Optional reason; `
+      + (localFiles ? `evidence_files: evidence of this change, ${FILE_RULES} ` : '')
+      + 'extra = advanced ChangeIssueStatusInput fields (e.g. riskAcceptedUntil).',
     schema: z.object({
       company_id: z.number(),
       issue_id: z.number(),
       status: z.string(),
       reason: z.string().optional(),
+      ...(localFiles && { evidence_files: z.array(z.string().min(1)).min(1).max(MAX_UPLOAD_FILES).optional() }),
       extra: z.record(z.string(), z.any()).optional(),
     }),
     write: true,
-  }, (a) => gql.change_issue_status(a));
+  }, ({ evidence_files, ...a }) => gql.change_issue_status(localFiles ? { ...a, evidence_files } : a));
+
+  if (localFiles) {
+    tool('upload_attachment', {
+      title: 'Upload Attachment',
+      desc: 'Upload files from this computer to the Conviso Platform. target: issue (a vulnerability\'s attachments; retest_evidence=true marks retest proof), project (a project\'s attachments) or activity (requirement activity evidence; the activity must be IN_PROGRESS and reason, the evidence text, is required). target_id: its id; company_id: its company (get_company_id_from_object). '
+        + `file_paths: ${FILE_RULES} Evidence of a status change goes in change_issue_status evidence_files.`,
+      schema: z.object({
+        company_id: z.number(),
+        target: z.enum(UPLOAD_TARGETS),
+        target_id: z.number(),
+        file_paths: z.array(z.string().min(1)).min(1).max(MAX_UPLOAD_FILES),
+        description: z.string().optional(),
+        reason: z.string().optional(),
+        retest_evidence: z.boolean().optional(),
+      }),
+      write: true,
+      validate: assertUploadArgs,
+    }, (a) => gql.upload_attachment(a));
+  }
 
   tool('create_source_code_vulnerability', {
     title: 'Create Source Code Vulnerability',
-    desc: `Create a manual source-code (SAST-style) vulnerability on an asset. Required: company_id and asset_id; if only asset_id is known, call get_company_id_from_object first. severity: ${SEVERITIES}. impact_level/probability_level: LOW, MEDIUM, HIGH (default MEDIUM). status defaults to DRAFT. extra = any other CreateSourceCodeVulnerabilityInput field, including branchId, which the schema requires on create when the repository asset has branches.`,
+    desc: `Create a manual source-code (SAST-style) vulnerability on an asset. Required: company_id and asset_id; if only asset_id is known, call get_company_id_from_object first. severity: ${SEVERITIES}. impact_level/probability_level: LOW, MEDIUM, HIGH (default MEDIUM). status defaults to DRAFT. branch_id (from get_branches) is required when the repository asset has branches. extra = any other CreateSourceCodeVulnerabilityInput field.`,
     schema: z.object({
       company_id: z.number(),
       asset_id: z.number(),
@@ -757,6 +807,7 @@ function buildServer(credentials) {
       file_name: z.string(),
       first_line: z.number(),
       vulnerable_line: z.number(),
+      branch_id: z.number().optional(),
       project_id: z.number().optional(),
       impact_level: z.string().optional(),
       probability_level: z.string().optional(),
@@ -1037,7 +1088,7 @@ if (PORT) {
   if (HOST) httpServer.listen(PORT, HOST, onListening);
   else httpServer.listen(PORT, onListening);
 } else {
-  const server = buildServer({ apiKey: process.env.CONVISO_API_KEY || '' });
+  const server = buildServer({ apiKey: process.env.CONVISO_API_KEY || '' }, { localFiles: true });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error('Conviso MCP Server running on stdio');
