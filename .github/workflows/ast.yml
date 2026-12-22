@@ -5,6 +5,9 @@ on:
       - main
       - staging
 
+permissions:
+  contents: read
+
 jobs:
   conviso-ast:
     name: Conviso AST

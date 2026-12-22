@@ -4,6 +4,11 @@
 # the chat's production deployment at it in k8s_clusters_state, where Argo CD rolls it out.
 #
 # Store releases (npm, .mcpb, Cursor) are not touched: they keep their vX.Y.Z tags.
+#
+# This repository is public: anyone can read these logs. Nothing here may print what comes
+# from k8s_clusters_state, which is private. The AWS keys and the token for that repository
+# live in the "production" environment, not in the repository's own secrets, so that only a run
+# from the main branch gets them (README, "Deploy secrets").
 name: Production Build & Publish
 
 on:
@@ -42,10 +47,13 @@ jobs:
   buildPublishUpdate:
     name: Build, push and point the chat's sidecar at the image
     runs-on: ubuntu-latest
+    environment: production
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f95db51fddba0c2d1ec667646a06c2ce06100226 # v3.0.0
@@ -86,11 +94,12 @@ jobs:
           cache-to: type=gha,mode=max,scope=conviso-mcp-prod
 
       - name: Checkout K8s Repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: convisoappsec/k8s_clusters_state
           ref: master
-          token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          # Fine-grained, with write access to the contents of this one repository.
+          token: ${{ secrets.K8S_CLUSTERS_STATE_TOKEN }}
           path: k8s_clusters_state
 
       - name: Update K8s Manifest
@@ -105,7 +114,6 @@ jobs:
           yq eval --inplace \
             '(.spec.template.spec.initContainers[] | select(.name == strenv(SIDECAR_NAME)) | .image) = strenv(IMAGE)' \
             "$K8S_DEPLOY_FILE"
-          cat "$K8S_DEPLOY_FILE"
           # A re-run after the manifest was already updated has nothing to commit.
           if git diff --quiet -- "$K8S_DEPLOY_FILE"; then
             echo "::notice::The sidecar already runs this image; nothing to commit."
@@ -119,11 +127,13 @@ jobs:
           # too, so a push can lose the race. Our change is one line: rebase and retry.
           for attempt in 1 2 3 4 5; do
             if git push; then
+              echo "::notice::$SIDECAR_NAME in $K8S_DEPLOY_FILE now runs $IMAGE."
               exit 0
             fi
             echo "::warning::Push rejected (attempt $attempt); rebasing on the latest cluster state."
             sleep $((attempt * 3))
-            git pull --rebase
+            # Quiet, and master only: a plain pull lists every branch of the private repository.
+            git pull --quiet --rebase origin master
           done
           echo "::error::Could not push the manifest after 5 attempts. The image is in ECR; re-run this job to point the chat at it."
           exit 1
