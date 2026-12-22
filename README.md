@@ -258,6 +258,28 @@ Only changes to what goes into the image (`node/src`, `package.json`, the lockfi
 `Dockerfile`) deploy: each deploy restarts the chat's pod and the conversations open on it.
 Store releases (npm, `.mcpb`, Cursor) are separate and keep their own `vX.Y.Z` tags.
 
+#### Deploy secrets
+
+This repository is public. GitHub does not give secrets to a pull request from a fork, but
+anyone with write access can push a workflow that reads the repository's secrets, so the
+deploy keys live in two [environments](https://docs.github.com/actions/reference/workflows-and-actions/deployments-and-environments)
+instead:
+
+| Environment | Runs from | Secrets |
+|---|---|---|
+| `staging` | `staging` only | `STAGING_ECR_ADMIN_AWS_ACCESS_KEY_ID`, `STAGING_ECR_ADMIN_AWS_SECRET_ACCESS_KEY`, `K8S_CLUSTERS_STATE_TOKEN` |
+| `production` | `main` only, after a required reviewer approves | `NEW_PRODUCTION_ECR_ADMIN_AWS_ACCESS_KEY_ID`, `NEW_PRODUCTION_ECR_ADMIN_AWS_SECRET_ACCESS_KEY`, `K8S_CLUSTERS_STATE_TOKEN` |
+
+`K8S_CLUSTERS_STATE_TOKEN` is a fine-grained token with read and write access to the contents
+of `k8s_clusters_state` and nothing else. The AWS keys only need to push to and read from the
+`convisoappsec/conviso-mcp` ECR repository.
+
+Create both environments, with those rules, before adding the secrets: GitHub creates a
+missing environment by itself on the first run, with no rules. They only hold while `main`
+and `staging` take changes through reviewed pull requests, since a direct push to either
+branch runs its deploy. The logs are public too, so a workflow must not print anything it
+reads from `k8s_clusters_state`.
+
 ### Fewer tokens per message
 
 Clients that load every tool definition up front (Claude Desktop, Cursor and most others) send
