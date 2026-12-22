@@ -29,6 +29,7 @@ The server exposes the following tools to the LLM (see `node/manifest.json` for 
 | **Evidence files** | `get_activity_attachments` / `read_activity_attachment` | List the evidence files attached to a requirement activity, then read one: images come back as image content, PDFs as extracted text per page, text files as text. Use `get_project_requirement_activities` with `has_attachments=true` to find activities with files. |
 | **History** | `get_object_timeline` | Change history (who changed what and when) of a project, requirement activity, issue, asset, ticket, threat-model artifact or pentest artifact, normalized to one event format. |
 | **Metrics Studio** | `get_custom_dashboard_catalog` / `get_custom_dashboards` / `get_custom_dashboard` | The Metrics Studio catalog (what each metric measures; with `metrics`, how those can be grouped, filtered and shown), and the custom dashboards the API key user can open, with their definition. |
+| **Conviso AST** | `get_ast_rules` | The SAST rules Conviso AST runs for a company or an asset (the rule catalog of the AST settings): id, severity, languages, whether each is enabled, and which are custom. |
 | **Applications** | `get_applications` / `get_application` | List or fetch applications and their assets. |
 | **Scans** | `get_scan_histories` / `get_asset_scans_count` | Scan execution history (filterable by branch) and coverage counts. |
 | **Supply chain** | `get_sbom_components` | SBOM / dependency components per company, on each repository's default branch or on the branch given in `branch_id`. |
@@ -46,9 +47,11 @@ The server exposes the following tools to the LLM (see `node/manifest.json` for 
 | **Writes — Threat Modeling** | `execute_mutation` | Create and update threat-model artifacts and versions. |
 | **Writes — Metrics Studio** | `create_custom_dashboard` / `update_custom_dashboard` | Create a custom dashboard from what the customer wants to see, or change one. `dry_run=true` validates and computes every widget without saving. |
 | **Writes — Attachments** | `upload_attachment` / `change_issue_status` (`evidence_files`) | Upload files from your computer to a vulnerability, a project or a requirement activity, or attach them as evidence of a vulnerability's status change. stdio only; the root `README.md` lists which files are accepted. |
+| **Writes — Conviso AST** | `set_ast_rules_mode` / `create_ast_custom_rule` / `delete_ast_custom_rule` | Enable or disable SAST rules for a company or for one asset, and create or delete the company's custom Semgrep rules. |
 
 > Write tools are **Node-only** and limited to the supported client-facing capabilities; see
-> the root `README.md` for the write workflow and for building Metrics Studio dashboards.
+> the root `README.md` for the write workflow, for building Metrics Studio dashboards and for
+> managing Conviso AST rules.
 
 ## 🚀 Installation and Configuration (Node.js bundle)
 

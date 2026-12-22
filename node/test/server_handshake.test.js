@@ -66,8 +66,8 @@ test('server boots on stdio and lists all tools', async () => {
   const tools = await handshake();
   const names = tools.map((t) => t.name);
 
-  assert.equal(names.length, 53, `expected 53 tools, got ${names.length}: ${names.join(',')}`);
-  for (const required of ['get_companies', 'get_company_id_from_object', 'get_issues', 'list_mutations', 'describe_mutation', 'execute_mutation', 'run_dast', 'get_tickets', 'get_project_types', 'get_project_requirement_activities', 'get_activity_attachments', 'read_activity_attachment', 'get_object_timeline', 'get_custom_dashboard_catalog', 'get_custom_dashboards', 'get_custom_dashboard', 'create_custom_dashboard', 'update_custom_dashboard', 'get_users', 'get_branches', 'upload_attachment']) {
+  assert.equal(names.length, 57, `expected 57 tools, got ${names.length}: ${names.join(',')}`);
+  for (const required of ['get_companies', 'get_company_id_from_object', 'get_issues', 'list_mutations', 'describe_mutation', 'execute_mutation', 'run_dast', 'get_tickets', 'get_project_types', 'get_project_requirement_activities', 'get_activity_attachments', 'read_activity_attachment', 'get_object_timeline', 'get_custom_dashboard_catalog', 'get_custom_dashboards', 'get_custom_dashboard', 'create_custom_dashboard', 'update_custom_dashboard', 'get_users', 'get_branches', 'upload_attachment', 'get_ast_rules', 'set_ast_rules_mode', 'create_ast_custom_rule', 'delete_ast_custom_rule']) {
     assert.ok(names.includes(required), `missing tool ${required}`);
   }
   // Consolidated away in v0.6.0 — must not resurface.
@@ -137,6 +137,29 @@ test('server boots on stdio and lists all tools', async () => {
     assert.ok(users.inputSchema.properties[opt], `get_users missing ${opt}`);
   }
   assert.match(users.description, /requires permission to view users/i);
+  // Conviso AST rules: one read and three writes, two of them destructive.
+  const rules = tools.find((t) => t.name === 'get_ast_rules');
+  assert.equal(rules.annotations.readOnlyHint, true);
+  assert.deepEqual(rules.inputSchema.required, ['company_id']);
+  assert.deepEqual(rules.inputSchema.properties.mode.enum, ['ENABLED', 'DISABLED']);
+  assert.equal(rules.inputSchema.properties.limit.maximum, 100);
+  const setMode = tools.find((t) => t.name === 'set_ast_rules_mode');
+  assert.equal(setMode.annotations.readOnlyHint, false);
+  // Disabling a rule stops detection, so clients that confirm destructive tools ask first.
+  assert.equal(setMode.annotations.destructiveHint, true);
+  assert.match(setMode.description, /Confirm with the user/);
+  assert.deepEqual(setMode.inputSchema.required, ['company_id', 'rule_ids', 'mode']);
+  const createRule = tools.find((t) => t.name === 'create_ast_custom_rule');
+  assert.equal(createRule.annotations.readOnlyHint, false);
+  assert.deepEqual(createRule.inputSchema.required, ['company_id', 'rule_id', 'languages', 'message', 'severity']);
+  assert.deepEqual(createRule.inputSchema.properties.severity.enum, ['low', 'medium', 'high', 'critical']);
+  const deleteRule = tools.find((t) => t.name === 'delete_ast_custom_rule');
+  assert.equal(deleteRule.annotations.destructiveHint, true);
+  // readOnlyHint false is what puts the three writes behind the company MCP write policy.
+  assert.equal(deleteRule.annotations.readOnlyHint, false);
+  assert.deepEqual(deleteRule.inputSchema.required, ['company_id', 'rule_id']);
+  // The platform's "report" mode must not leak into the tool vocabulary.
+  for (const t of [rules, setMode, createRule, deleteRule]) assert.ok(!/\breport\b/.test(t.description), `${t.name} mentions mode report`);
 
   // Branches: the reads that depend on one can name it, and say what they read without it.
   const branches = tools.find((t) => t.name === 'get_branches');
@@ -193,7 +216,7 @@ test('tools/list carries no JSON Schema noise and every page size is capped', as
 test('CONVISO_MCP_READ_ONLY and CONVISO_MCP_TOOLSETS narrow the tools offered', async () => {
   const readOnly = await handshake({ CONVISO_MCP_READ_ONLY: 'true' });
   const names = readOnly.map((t) => t.name);
-  assert.equal(names.length, 39, names.join(','));
+  assert.equal(names.length, 40, names.join(','));
   assert.ok(readOnly.every((t) => t.annotations.readOnlyHint === true));
   for (const gone of ['execute_mutation', 'list_mutations', 'describe_mutation', 'create_custom_dashboard', 'change_issue_status', 'upload_attachment']) {
     assert.ok(!names.includes(gone), `${gone} must not be offered read-only`);
@@ -210,6 +233,14 @@ test('CONVISO_MCP_READ_ONLY and CONVISO_MCP_TOOLSETS narrow the tools offered', 
     'get_companies', 'get_company_id_from_object', 'get_company_info', 'get_issue', 'get_issues',
     'get_mttr_over_time', 'get_overall_risk_score_history', 'get_today_date', 'get_top_vulnerabilities',
   ]);
+});
+
+test('the ast_rules toolset offers the four AST rule tools, and only the read in read-only mode', async () => {
+  const core = ['get_companies', 'get_company_id_from_object', 'get_company_info', 'get_today_date'];
+  const all = (await handshake({ CONVISO_MCP_TOOLSETS: 'ast_rules' })).map((t) => t.name).sort();
+  assert.deepEqual(all, [...core, 'get_ast_rules', 'set_ast_rules_mode', 'create_ast_custom_rule', 'delete_ast_custom_rule'].sort());
+  const readOnly = (await handshake({ CONVISO_MCP_TOOLSETS: 'ast_rules', CONVISO_MCP_READ_ONLY: 'true' })).map((t) => t.name).sort();
+  assert.deepEqual(readOnly, [...core, 'get_ast_rules'].sort());
 });
 
 test('CONVISO_MCP_ALWAYS_LOAD marks the named tools for Claude Code to load up front', async () => {
