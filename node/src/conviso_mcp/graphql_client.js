@@ -1269,6 +1269,7 @@ class GraphQLClient {
       query GetRequirement($companyId: ID!, $id: ID!) {
         requirement(companyId: $companyId, id: $id) {
           id label description global createdAt updatedAt
+          check { id label description reference }
         }
       }`;
     return this.execute(query, { companyId: company_id, id: requirement_id });
