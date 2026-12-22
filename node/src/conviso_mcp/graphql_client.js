@@ -3,6 +3,7 @@ import https from 'node:https';
 import * as F from './filters.js';
 import { buildMutationQuery } from './mutations.js';
 import { listActivityAttachments, readActivityAttachment } from './attachments.js';
+import { UPLOAD_TIMEOUT_MS, multipartBody, uploadAttachment, uploadIssueEvidence } from './uploads.js';
 import { getObjectTimeline } from './timeline.js';
 import {
   createCustomDashboard,
@@ -60,6 +61,7 @@ export function buildSourceCodeVulnerabilityInput(a = {}) {
       vulnerableLine: a.vulnerable_line,
       source: a.source,
       sink: a.sink,
+      branchId: a.branch_id,
       ...(a.extra || {}),
     }),
   };
@@ -198,6 +200,14 @@ const GraphQLFieldTemplates = {
         asset {
             id
             name
+            company {
+                id
+            }
+        }
+        branch {
+            id
+            name
+            default
         }
         project {
             id
@@ -404,6 +414,7 @@ export const ISSUES_QUERY = `
         sla { state dueAt daysRemaining }
         assignedUsers { name email }
         asset { id name }
+        branch { name }
         project { id label company { id } }
       }
       metadata { totalCount totalPages currentPage limitValue }
@@ -415,6 +426,7 @@ export function buildIssuesVariables(companyId, page = 1, limit = 10, opts = {})
   const {
     severities, statuses, slaStates, createdAfter, createdBefore, assigneeEmails,
     search, projectId, assetIds, issueIds, sortBy, order, extraFilters,
+    branchNames, allBranches,
   } = opts;
   let built = F.prune({
     severities: F.normalizeEnumList(severities, F.SEVERITIES),
@@ -426,6 +438,9 @@ export function buildIssuesVariables(companyId, page = 1, limit = 10, opts = {})
     projectIds: (projectId !== undefined && projectId !== null && projectId !== 0) ? [projectId] : [],
     assetIds: assetIds || [],
     ids: issueIds || [],
+    // Without either, the Platform reads a repository asset on its default branch only.
+    branchNames: branchNameList(branchNames),
+    allBranches: allBranches === true ? true : undefined,
   });
   if (extraFilters) {
     for (const [k, val] of Object.entries(extraFilters)) {
@@ -437,6 +452,53 @@ export function buildIssuesVariables(companyId, page = 1, limit = 10, opts = {})
     pagination: { page, perPage: limit },
     filters: built,
     sortOptions: F.buildIssueSortOptions(sortBy, order),
+  };
+}
+
+/** Branch names as the Platform matches them: exact, so only trimmed and deduplicated. */
+export function branchNameList(names) {
+  if (!Array.isArray(names)) return [];
+  return [...new Set(names.map((n) => String(n ?? '').trim()).filter(Boolean))];
+}
+
+export const BRANCHES_QUERY = `
+  query GetBranches($companyId: ID!, $assetId: ID, $page: Int, $limit: Int) {
+    branches(companyId: $companyId, assetId: $assetId, page: $page, limit: $limit) {
+      collection {
+        id name default synthetic
+        pendingVulnerabilitiesStats { value count }
+      }
+      metadata { totalCount totalPages currentPage limitValue }
+    }
+  }
+`;
+
+const SEVERITY_ORDER = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'NOTIFICATION'];
+
+/**
+ * A branch as the tool returns it: pending vulnerabilities as { total, CRITICAL: n, ... }
+ * (severities with none left out) instead of a list of { value, count } pairs, and
+ * default/synthetic only where true, since they are false on almost every branch.
+ */
+export function compactBranch(branch) {
+  if (!branch || typeof branch !== 'object') return branch;
+  const { pendingVulnerabilitiesStats, default: isDefault, synthetic, ...rest } = branch;
+  const counts = {};
+  for (const stat of pendingVulnerabilitiesStats || []) {
+    if (stat?.value && Number(stat.count) > 0) counts[stat.value] = (counts[stat.value] || 0) + Number(stat.count);
+  }
+  const ordered = Object.keys(counts).sort((a, b) => {
+    const ia = SEVERITY_ORDER.indexOf(a);
+    const ib = SEVERITY_ORDER.indexOf(b);
+    return (ia < 0 ? SEVERITY_ORDER.length : ia) - (ib < 0 ? SEVERITY_ORDER.length : ib);
+  });
+  const pending = { total: ordered.reduce((sum, key) => sum + counts[key], 0) };
+  for (const key of ordered) pending[key] = counts[key];
+  return {
+    ...rest,
+    ...(isDefault === true && { default: true }),
+    ...(synthetic === true && { synthetic: true }),
+    pending_vulnerabilities: pending,
   };
 }
 
@@ -649,21 +711,76 @@ export function withScopeWarning(data) {
   if (total !== 0 && !onlyCaller) return rest;
   return {
     ...rest,
-    warning: "Without filters, the Platform returned no users or only the API key's own user for this company. "
-      + 'The key probably lacks permission to view users here, so this result (including an empty search) '
+    warning: "Without filters, the Platform returned no users or only the caller's own user for this company. "
+      + 'The caller probably lacks permission to view users here, so this result (including an empty search) '
       + "is not the company's user list.",
   };
 }
 
+// The Platform's session cookie, the one the browser sends after a login. It is how the
+// Conviso chat calls the tools on behalf of a user who is signed in to the Platform.
+export const SESSION_COOKIE_NAME = '_convisoappsec_session_id';
+
+// RFC 6265 cookie-octet: no controls, whitespace, DQUOTE, comma, semicolon or backslash.
+// Anything else could close the cookie and smuggle another one into the header.
+const COOKIE_VALUE = /^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/;
+
+export function isValidSessionCookie(value) {
+  return typeof value === 'string' && COOKIE_VALUE.test(value);
+}
+
 class GraphQLClient {
-  constructor(endpoint, apiKey) {
+  // credentials: an API key string (the stdio and store installs), or
+  // { apiKey, sessionCookie, source }. A session wins when both are given, the same order
+  // the chat has always used. source says where an API key came from ('env' for
+  // CONVISO_API_KEY, 'header' for X-Api-Key), so an auth error points at the right place.
+  // options.appUrl: the base of the Platform links the tools return; the endpoint's origin
+  // when not given.
+  constructor(endpoint, credentials = {}, { appUrl } = {}) {
+    const { apiKey = '', sessionCookie = '', source = 'env' } =
+      typeof credentials === 'string' ? { apiKey: credentials } : (credentials || {});
     this.endpoint = endpoint;
+    this.appBaseUrl = appUrl;
+    // Per client, and so per caller: in HTTP mode every request builds its own client
+    // with its own credentials, and one user's catalog must not answer another's call.
+    this.catalogCache = new Map();
     this.headers = {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      // So the Platform answers as an API (a 401) instead of sending a browser to sign in.
+      Accept: 'application/json',
     };
-    if (apiKey) {
+    if (sessionCookie) {
+      if (!isValidSessionCookie(sessionCookie)) {
+        throw new Error('Invalid session cookie');
+      }
+      this.headers.Cookie = `${SESSION_COOKIE_NAME}=${sessionCookie}`;
+      this.authMode = 'session';
+    } else if (apiKey) {
       this.headers['X-Api-Key'] = `${apiKey}`;
+      this.authMode = 'api_key';
+      this.apiKeySource = source;
+    } else {
+      this.authMode = 'none';
     }
+  }
+
+  // What to tell the caller about a 401 (bad or expired credentials) or a 403 (valid
+  // credentials, no permission), depending on which credentials the request carried.
+  authHint(status) {
+    if (this.authMode === 'none') {
+      return 'Authentication failed: no credentials were sent. Set CONVISO_API_KEY, or send X-Api-Key or X-Conviso-Session in HTTP mode.';
+    }
+    if (status === 403) {
+      return this.authMode === 'session'
+        ? 'The signed-in user does not have permission for this in the Conviso Platform.'
+        : "The API key's user does not have permission for this in the Conviso Platform.";
+    }
+    if (this.authMode === 'session') {
+      return 'Authentication failed: the Conviso Platform session expired or is no longer valid. Sign in to the Platform again.';
+    }
+    return this.apiKeySource === 'header'
+      ? 'Authentication failed: the Conviso Platform rejected the API key sent in X-Api-Key. Check that it is valid and not revoked.'
+      : 'Authentication failed: check that CONVISO_API_KEY is set to a valid Conviso Platform API key.';
   }
 
   async execute(query, variables = {}) {
@@ -770,18 +887,42 @@ class GraphQLClient {
     return { object_type: objectType, object_id: objectId, company_id: Number(companyId) };
   }
 
+  /**
+   * A mutation that carries files (uploads.js), as a GraphQL multipart request. Never
+   * retried, like every mutation. files: [{ at: 'variables.input.archive', file }].
+   */
+  async executeMultipart(query, variables, files) {
+    // Without the JSON Content-Type: axios writes the multipart one, with its boundary.
+    const { 'Content-Type': _json, ...headers } = this.headers;
+    return this.#send(multipartBody(query, variables, files), headers, {
+      timeout: UPLOAD_TIMEOUT_MS,
+      maxBodyLength: Infinity,
+    });
+  }
+
   async #post(query, variables) {
+    return this.#send({ query, variables }, this.headers);
+  }
+
+  async #send(payload, headers, options = {}) {
+    const session = this.authMode === 'session';
     let response;
     try {
-      response = await httpClient.post(this.endpoint, { query, variables }, { headers: this.headers });
+      response = await httpClient.post(this.endpoint, payload, {
+        headers,
+        // An expired session may be answered with a redirect to the sign-in page. Followed,
+        // the POST turns into a GET of an HTML page with a 200; not followed, it is a 3xx
+        // we can report as the expired session it is.
+        ...(session ? { maxRedirects: 0 } : {}),
+        ...options,
+      });
     } catch (err) {
       if (err.response) {
-        const status = err.response.status;
+        let status = err.response.status;
+        if (session && status >= 300 && status < 400) status = 401;
         const e = new Error('GraphQL request failed');
         e.status = status;
-        if (status === 401 || status === 403) {
-          e.authHint = 'Authentication failed — check that CONVISO_API_KEY is set to a valid Conviso Platform API key.';
-        }
+        if (status === 401 || status === 403) e.authHint = this.authHint(status);
         throw e;
       }
 
@@ -798,6 +939,20 @@ class GraphQLClient {
       }
 
       throw err;
+    }
+
+    // A GraphQL answer is a JSON object with data or errors. Anything else (an HTML page,
+    // most likely the sign-in page) must not reach the tool as an empty result.
+    const body = response.data;
+    if (!body || typeof body !== 'object' || !('data' in body || 'errors' in body)) {
+      const e = new Error('Unexpected response from the Conviso Platform');
+      if (session) {
+        e.status = 401;
+        e.authHint = this.authHint(401);
+      } else {
+        e.status = 502;
+      }
+      throw e;
     }
 
     if (response.data?.errors) {
@@ -936,11 +1091,22 @@ class GraphQLClient {
                         value
                     }
                 }
+                defaultBranch {
+                    id
+                    name
+                }
             }
         }
         `;
     const variables = { id: asset_id };
     return this.execute(query, variables);
+  }
+
+  async get_branches(company_id, { assetId, page = 1, limit = 30 } = {}) {
+    const data = await this.execute(BRANCHES_QUERY, { companyId: company_id, assetId, page, limit });
+    const list = data?.branches;
+    if (Array.isArray(list?.collection)) list.collection = list.collection.map(compactBranch);
+    return data;
   }
 
   async get_top_vulnerabilities(company_id, opts = {}) {
@@ -1023,8 +1189,20 @@ class GraphQLClient {
   }
 
   // Curated shortcuts for the most common writes (thin wrappers over executeMutation).
-  async change_issue_status(a = {}) {
-    return this.executeMutation('changeIssueStatus', buildChangeIssueStatusInput(a));
+  // evidence_files: local files sent to storage first and attached to this status change.
+  async change_issue_status(a = {}, deps = {}) {
+    if (!Array.isArray(a.evidence_files) || !a.evidence_files.length) {
+      return this.executeMutation('changeIssueStatus', buildChangeIssueStatusInput(a));
+    }
+    const blobs = await uploadIssueEvidence(this, a.issue_id, a.evidence_files, deps);
+    const extra = { ...(a.extra || {}) };
+    extra.evidenceBlobSignedIds = [...(extra.evidenceBlobSignedIds || []), ...blobs.map((b) => b.id)];
+    const result = await this.executeMutation('changeIssueStatus', buildChangeIssueStatusInput({ ...a, extra }));
+    return { ...result, evidence_uploaded: blobs.map(({ filename, size }) => ({ filename, size })) };
+  }
+
+  async upload_attachment(a = {}, deps = {}) {
+    return uploadAttachment(this, a, deps);
   }
 
   async create_source_code_vulnerability(a = {}) {
@@ -1157,11 +1335,11 @@ class GraphQLClient {
 
   // --- Metrics Studio custom dashboards (logic in custom_dashboards.js) -----
   get appUrl() {
-    return new URL(this.endpoint).origin;
+    return this.appBaseUrl || new URL(this.endpoint).origin;
   }
 
   async get_custom_dashboard_catalog(args = {}) {
-    return getCustomDashboardCatalog((q, v) => this.execute(q, v), args);
+    return getCustomDashboardCatalog((q, v) => this.execute(q, v), args, { cache: this.catalogCache });
   }
 
   async get_custom_dashboards(args = {}) {
@@ -1173,11 +1351,11 @@ class GraphQLClient {
   }
 
   async create_custom_dashboard(args = {}) {
-    return createCustomDashboard((q, v) => this.execute(q, v), args, { appUrl: this.appUrl });
+    return createCustomDashboard((q, v) => this.execute(q, v), args, { appUrl: this.appUrl, cache: this.catalogCache });
   }
 
   async update_custom_dashboard(args = {}) {
-    return updateCustomDashboard((q, v) => this.execute(q, v), args, { appUrl: this.appUrl });
+    return updateCustomDashboard((q, v) => this.execute(q, v), args, { appUrl: this.appUrl, cache: this.catalogCache });
   }
 
   // --- Conviso AST rules (logic in ast_rules.js) ---------------------------
@@ -1218,15 +1396,17 @@ class GraphQLClient {
     return this.execute(query, { companyId: company_id, id: application_id });
   }
 
-  async get_scan_histories(company_id, { assetIds, page = 1, limit = 25, filters, sortOptions } = {}) {
+  async get_scan_histories(company_id, { assetIds, page = 1, limit = 25, filters, sortOptions, branchNames } = {}) {
     const query = `
       query GetScanHistories($companyId: ID!, $assetIds: [ID!], $pagination: PaginationInput!, $filters: ScansHistoriesFiltersInput, $sortOptions: [ScansHistoriesSortOptionInput!]) {
         scanHistories(companyId: $companyId, assetIds: $assetIds, pagination: $pagination, filters: $filters, sortOptions: $sortOptions) {
-          collection { id status integration createdAt durationInSeconds createdVulnerabilityCount closedVulnerabilityCount importedVulnerabilityCount failureReason asset { id name } }
+          collection { id status integration createdAt durationInSeconds createdVulnerabilityCount closedVulnerabilityCount importedVulnerabilityCount failureReason asset { id name } branch { name } }
           metadata { totalCount totalPages currentPage limitValue }
         }
       }`;
-    return this.execute(query, { companyId: company_id, assetIds, pagination: { page, perPage: limit }, filters, sortOptions });
+    const names = branchNameList(branchNames);
+    const scanFilters = names.length ? { ...(filters || {}), branchNames: names } : filters;
+    return this.execute(query, { companyId: company_id, assetIds, pagination: { page, perPage: limit }, filters: scanFilters, sortOptions });
   }
 
   async get_asset_scans_count(company_id) {
@@ -1237,15 +1417,17 @@ class GraphQLClient {
     return this.execute(query, { companyId: company_id });
   }
 
-  async get_sbom_components(company_id, { page = 1, limit = 25, search } = {}) {
+  async get_sbom_components(company_id, { page = 1, limit = 25, search, branchId } = {}) {
     const query = `
       query GetSbomComponents($companyId: ID!, $page: Int, $limit: Int, $search: SbomComponentSearchInput) {
         sbomComponents(companyId: $companyId, page: $page, limit: $limit, search: $search) {
-          collection { id name version technology packageManager license issuesBySeverity asset { id name } createdAt updatedAt }
+          collection { id name version technology packageManager license issuesBySeverity asset { id name } branch { name } createdAt updatedAt }
           metadata { totalCount totalPages currentPage limitValue }
         }
       }`;
-    return this.execute(query, { companyId: company_id, page, limit, search });
+    // Without branchId the Platform shows each asset's default branch.
+    const sbomSearch = branchId !== undefined && branchId !== null ? { ...(search || {}), branchId } : search;
+    return this.execute(query, { companyId: company_id, page, limit, search: sbomSearch });
   }
 
   async get_pentest_artifacts(company_id, { page = 1, limit = 25, search, assigneeEmail, pentestType, applicationId } = {}) {

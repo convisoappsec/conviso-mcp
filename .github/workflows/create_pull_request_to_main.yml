@@ -1,0 +1,43 @@
+on:
+  push:
+    branches:
+      - staging
+
+env:
+  BASE_BRANCH: main
+
+jobs:
+  create-pull-request:
+    uses: convisoappsec/github-actions-templates/.github/workflows/create-pull-request-to-main.yml@main
+    with:
+      BASE_BRANCH: "main"
+      PR_BODY: |
+        ## Description
+
+        This pull request merges changes from the `${{ github.ref_name }}` branch into the `main` branch.
+
+        Merging it deploys the MCP to the chat's production sidecar (production.yml) when the
+        image changed. Store releases (npm, .mcpb, Cursor) still need their own vX.Y.Z tag.
+
+        ## Cards Related
+
+        Below are the tasks related to this Pull Request with target to branch main/production.
+
+        ### Changes 🛠️
+
+        - Some description;
+          - [DEV-XXXX](clickup_link)
+          - #XXXX (pull request)
+
+        ### Improvements 🔥
+
+        - Some description;
+          - [DEV-XXXX](clickup_link)
+          - #XXXX (pull request)
+
+        ### Bugs 🐞
+
+        - Some description;
+          - [DEV-XXXX](clickup_link)
+          - #XXXX (pull request)
+    secrets: inherit

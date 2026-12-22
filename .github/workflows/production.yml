@@ -1,0 +1,129 @@
+# Production deploy of the MCP to the Conviso chat (cvs-agent-chat), which runs it as a
+# sidecar in its own pod. Same flow as platform-backend: merging the staging -> main PR
+# builds the image, tagged with the commit, pushes it to the production ECR and points
+# the chat's production deployment at it in k8s_clusters_state, where Argo CD rolls it out.
+#
+# Store releases (npm, .mcpb, Cursor) are not touched: they keep their vX.Y.Z tags.
+name: Production Build & Publish
+
+on:
+  push:
+    branches:
+      - main
+    # Only what goes into the image. A README change would otherwise restart the chat's
+    # pod, and every conversation open on it, for nothing.
+    paths:
+      - "node/src/**"
+      - "node/package.json"
+      - "node/package-lock.json"
+      - "node/Dockerfile"
+      - ".github/workflows/production.yml"
+
+# One deploy at a time, in merge order: an older build finishing last would otherwise
+# point the chat back at the older image.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  ECR_REGISTRY: 553436372061.dkr.ecr.us-west-2.amazonaws.com
+  ECR_REPOSITORY: convisoappsec/conviso-mcp
+  AWS_ECR_REGION: us-west-2
+  IMAGE_TAG: ${{ github.sha }}
+  K8S_DEPLOY_FILE: apps/prod/cvs-agent-chat/deploy.yml
+  # The sidecar is the init container (restartPolicy: Always) with this name in the
+  # chat's deploy.yml; the chat itself is containers[0], which its own workflow updates.
+  SIDECAR_NAME: conviso-mcp
+
+jobs:
+  buildPublishUpdate:
+    name: Build, push and point the chat's sidecar at the image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f95db51fddba0c2d1ec667646a06c2ce06100226 # v3.0.0
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-access-key-id: ${{ secrets.NEW_PRODUCTION_ECR_ADMIN_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.NEW_PRODUCTION_ECR_ADMIN_AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_ECR_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+
+      # The repository is immutable: a tag, once pushed, cannot be pushed again. A re-run
+      # (say, after the manifest step below failed) skips the build and goes straight to
+      # pointing the chat at the image that is already there.
+      - name: Check whether this commit was already pushed
+        id: existing
+        run: |
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+               --image-ids imageTag="$IMAGE_TAG" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$IMAGE_TAG is already in ECR; skipping the build."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push
+        if: steps.existing.outputs.exists != 'true'
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
+        with:
+          context: node
+          file: node/Dockerfile
+          push: true
+          tags: "${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}"
+          cache-from: type=gha,scope=conviso-mcp-prod
+          cache-to: type=gha,mode=max,scope=conviso-mcp-prod
+
+      - name: Checkout K8s Repo
+        uses: actions/checkout@v4
+        with:
+          repository: convisoappsec/k8s_clusters_state
+          ref: master
+          token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          path: k8s_clusters_state
+
+      - name: Update K8s Manifest
+        working-directory: k8s_clusters_state
+        env:
+          IMAGE: "${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}"
+        run: |
+          if ! yq -e '.spec.template.spec.initContainers[] | select(.name == strenv(SIDECAR_NAME))' "$K8S_DEPLOY_FILE" > /dev/null; then
+            echo "::error::$K8S_DEPLOY_FILE has no $SIDECAR_NAME sidecar. The image is in ECR as $IMAGE: add the sidecar with that image to the manifest, then re-run this job."
+            exit 1
+          fi
+          yq eval --inplace \
+            '(.spec.template.spec.initContainers[] | select(.name == strenv(SIDECAR_NAME)) | .image) = strenv(IMAGE)' \
+            "$K8S_DEPLOY_FILE"
+          cat "$K8S_DEPLOY_FILE"
+          # A re-run after the manifest was already updated has nothing to commit.
+          if git diff --quiet -- "$K8S_DEPLOY_FILE"; then
+            echo "::notice::The sidecar already runs this image; nothing to commit."
+            exit 0
+          fi
+          git config user.name "Actions"
+          git config user.email "no-reply@convisoappsec.com"
+          git add "$K8S_DEPLOY_FILE"
+          git commit -m "updating $K8S_DEPLOY_FILE: $SIDECAR_NAME sidecar to image tag $IMAGE_TAG"
+          # Other workflows (the chat's among them, on this same file) push to this repo
+          # too, so a push can lose the race. Our change is one line: rebase and retry.
+          for attempt in 1 2 3 4 5; do
+            if git push; then
+              exit 0
+            fi
+            echo "::warning::Push rejected (attempt $attempt); rebasing on the latest cluster state."
+            sleep $((attempt * 3))
+            git pull --rebase
+          done
+          echo "::error::Could not push the manifest after 5 attempts. The image is in ECR; re-run this job to point the chat at it."
+          exit 1

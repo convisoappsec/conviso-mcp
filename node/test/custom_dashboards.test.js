@@ -1,10 +1,9 @@
-import { test, beforeEach } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import * as dashboards from '../src/conviso_mcp/custom_dashboards.js';
 import {
   buildDefinition,
-  clearCatalogCache,
   createCustomDashboard,
   getCustomDashboard,
   listCustomDashboards,
@@ -12,6 +11,8 @@ import {
   packLayout,
   parseMetricRef,
   summarizeCatalog,
+  catalogOverview,
+  catalogDetail,
   summarizePreview,
   updateCustomDashboard,
   widgetKey,
@@ -90,8 +91,6 @@ function graphqlError(code, extra = {}, message = 'error') {
   e.graphqlExtensions = [{ code, ...extra }];
   return e;
 }
-
-beforeEach(() => clearCatalogCache());
 
 test('buildDefinition fills version, time basis, latest metric version, keys, layout and editor defaults', () => {
   const def = buildDefinition({
@@ -280,7 +279,7 @@ test('mapDashboardError locates validation errors per widget and translates the 
   assert.equal(mapDashboardError(other), other, 'unknown errors pass through to sanitizeError');
 });
 
-test('create sends the assembled definition and returns the links; the catalog is cached', async () => {
+test('create sends the assembled definition and returns the links; the catalog is cached per caller', async () => {
   const { execute, calls } = fakeExecute({
     CustomDashboardCatalog: { customDashboardMetricCatalog: CATALOG },
     CreateCustomDashboard: (v) => ({
@@ -288,10 +287,16 @@ test('create sends the assembled definition and returns the links; the catalog i
     }),
   });
   const args = { company_id: 443, name: 'Board', widgets: [{ title: 'Total', metric: 'issues.count', visualization: 'NUMBER' }] };
-  const out = await createCustomDashboard(execute, args, { appUrl: APP });
-  await createCustomDashboard(execute, args, { appUrl: APP });
-
+  const cache = new Map();
+  const out = await createCustomDashboard(execute, args, { appUrl: APP, cache });
+  await createCustomDashboard(execute, args, { appUrl: APP, cache });
   assert.equal(calls.filter((c) => c.op === 'CustomDashboardCatalog').length, 1);
+
+  // Another caller's cache (another user's client in HTTP mode) asks the Platform again,
+  // and so does a call with no cache at all.
+  await createCustomDashboard(execute, args, { appUrl: APP, cache: new Map() });
+  await createCustomDashboard(execute, args, { appUrl: APP });
+  assert.equal(calls.filter((c) => c.op === 'CustomDashboardCatalog').length, 3);
   const create = calls.find((c) => c.op === 'CreateCustomDashboard');
   assert.equal(create.variables.input.companyId, 443);
   assert.equal(create.variables.input.definition.widgets[0].key, 'total');
@@ -372,7 +377,6 @@ test('dry_run reports dashboard-level errors once and stops on authorization err
   assert.equal(out.dashboard_errors.length, 1);
   assert.ok(out.widgets.every((w) => w.preview.state === 'NOT_COMPUTED'));
 
-  clearCatalogCache();
   const denied = fakeExecute({
     CustomDashboardCatalog: { customDashboardMetricCatalog: CATALOG },
     PreviewCustomDashboardWidget: () => { throw graphqlError('NOT_AUTHORIZED'); },
@@ -497,7 +501,7 @@ test('the module sends only the dedicated mutations, which stay out of execute_m
     sent.push(/mutation\s+\w+\([^)]*\)\s*{\s*(\w+)/.exec(value)[1]);
   }
   assert.deepEqual(sent.sort(), ['createCustomDashboard', 'updateCustomDashboard']);
-  for (const name of sent) assert.ok(DEDICATED_MUTATIONS.includes(name), `${name} must be listed in DEDICATED_MUTATIONS`);
+  for (const name of sent) assert.ok(DEDICATED_MUTATIONS.includes(name), `${name} must be a dedicated mutation`);
   for (const name of DEDICATED_MUTATIONS) assert.equal(isKnownMutation(name), false, `${name} must not be in the generic catalog`);
 });
 
@@ -533,4 +537,54 @@ test('GraphQLClient keeps error extensions so validation details reach the tool 
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('GraphQLClient: the catalog cache belongs to one client, and links use the app URL it is given', async () => {
+  let catalogRequests = 0;
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      catalogRequests += 1;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ data: { customDashboardMetricCatalog: CATALOG } }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const endpoint = `http://127.0.0.1:${server.address().port}/graphql`;
+    const alice = new GraphQLClient(endpoint, 'alice-key');
+    await alice.get_custom_dashboard_catalog({ company_id: 5 });
+    await alice.get_custom_dashboard_catalog({ company_id: 5 });
+    assert.equal(catalogRequests, 1);
+
+    const bob = new GraphQLClient(endpoint, { sessionCookie: 'bob-session' });
+    await bob.get_custom_dashboard_catalog({ company_id: 5 });
+    assert.equal(catalogRequests, 2, "bob's call must reach the Platform, not alice's cached catalog");
+
+    assert.equal(new GraphQLClient(endpoint, 'k', { appUrl: 'https://staging.example/app' }).appUrl, 'https://staging.example/app');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('the catalog comes in two steps: what each metric measures, then the full entry of the chosen ones', () => {
+  const full = summarizeCatalog(CATALOG);
+  const overview = catalogOverview(full);
+  assert.ok(overview.metrics.length === full.metrics.length);
+  for (const m of overview.metrics) {
+    assert.deepEqual(Object.keys(m).filter((k) => !['metric', 'label', 'description', 'time_basis'].includes(k)), []);
+  }
+  assert.equal(overview.dimensions, undefined);
+  assert.match(overview.next_step, /metrics/);
+  assert.ok(JSON.stringify(overview).length < JSON.stringify(full).length);
+
+  const detail = catalogDetail(full, ['issues.count', 'issues.created@1', 'nope.metric']);
+  assert.deepEqual(detail.metrics.map((m) => m.metric), ['issues.count@1', 'issues.created@1']);
+  assert.deepEqual(detail.metrics[0], full.metrics.find((m) => m.metric === 'issues.count@1'), 'a chosen metric comes whole');
+  assert.deepEqual(detail.unknown_metrics, ['nope.metric']);
+  const used = new Set(detail.metrics.flatMap((m) => m.groupings.flat()));
+  assert.ok(detail.dimensions.every((d) => used.has(d.key)), 'only the dimensions the chosen metrics group by');
+  assert.ok(detail.widget_sizes.FULL);
+  assert.ok(detail.how_to_read.length);
 });

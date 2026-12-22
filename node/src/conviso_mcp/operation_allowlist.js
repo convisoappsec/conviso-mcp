@@ -19,7 +19,9 @@
  *  10. Threat Modeling         create / update / version (read via get_threat_model_*)
  *  11. Metrics Studio          create / update custom dashboards -> DEDICATED_MUTATIONS below
  *  12. AppSec Program          assessment copilot callbacks only (agent reports back)
- *  13. Conviso AST rules       enable / disable rules, create / delete custom rules
+ *  13. Attachments             upload files to an issue, project, requirement activity or
+ *                              issue status change -> DEDICATED_MUTATIONS below
+ *  14. Conviso AST rules       enable / disable rules, create / delete custom rules
  *                              -> DEDICATED_MUTATIONS below
  */
 export const ALLOWED_MUTATIONS = [
@@ -91,11 +93,11 @@ export const WRITE_POLICY_EXEMPT = ['createTicket'];
 export const executeMutationNeedsPolicy = (name) => !WRITE_POLICY_EXEMPT.includes(name);
 
 /**
- * Mutations reachable only through their dedicated tools, never through execute_mutation:
- * their input is a whole JSON document (a custom dashboard DefinitionV1) that the tool
- * assembles from the platform catalog, so a generic input engine adds nothing but risk.
+ * Mutations reachable only through their dedicated tools, never through execute_mutation.
  * They are deliberately absent from mutations_catalog.json.
  *
+ * A custom dashboard's input is a whole JSON document (a DefinitionV1) that the tool
+ * assembles from the platform catalog, so a generic input engine adds nothing but risk:
  *   createCustomDashboard  -> create_custom_dashboard  (custom_dashboards.js)
  *   updateCustomDashboard  -> update_custom_dashboard  (custom_dashboards.js)
  *
@@ -106,6 +108,12 @@ export const executeMutationNeedsPolicy = (name) => !WRITE_POLICY_EXEMPT.include
  *   updateAstConfig        -> set_ast_rules_mode, delete_ast_custom_rule  (ast_rules.js)
  *   createAstCustomRule    -> create_ast_custom_rule                      (ast_rules.js)
  *   deleteAstCustomRule    -> delete_ast_custom_rule                      (ast_rules.js)
+ *
+ * The upload mutations carry files, which a JSON-only engine cannot send, and read them from
+ * the user's machine under the rules in uploads.js:
+ *   generateEntityFileUploadUrl -> change_issue_status evidence_files (uploads.js)
+ *   createAttachment            -> upload_attachment, issue or project (uploads.js)
+ *   addActivityAttachment       -> upload_attachment, activity         (uploads.js)
  */
 export const DEDICATED_MUTATIONS = [
   'createCustomDashboard',
@@ -113,4 +121,7 @@ export const DEDICATED_MUTATIONS = [
   'updateAstConfig',
   'createAstCustomRule',
   'deleteAstCustomRule',
+  'generateEntityFileUploadUrl',
+  'createAttachment',
+  'addActivityAttachment',
 ];

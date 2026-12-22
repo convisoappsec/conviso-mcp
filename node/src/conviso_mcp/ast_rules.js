@@ -24,7 +24,7 @@ export const RULE_MODES = ['ENABLED', 'DISABLED'];
 export const CUSTOM_RULE_SEVERITIES = ['low', 'medium', 'high', 'critical'];
 export const CUSTOM_RULE_PREFIX = 'custom.';
 export const DEFAULT_RULES_LIMIT = 50;
-export const MAX_RULES_LIMIT = 200;
+export const MAX_RULES_LIMIT = 100;
 // Platform limit for a stored rule id, prefix included (AstV2::CustomRuleValidator): the length
 // an existing id may have.
 export const MAX_STORED_RULE_ID_LENGTH = 255;
@@ -269,7 +269,8 @@ export async function getAstRules(execute, args = {}) {
   return {
     level: levelOf(assetId),
     sast_enabled: sastOn,
-    rules: filtered.slice((page - 1) * limit, page * limit),
+    // Named like the other lists: compactResult keeps an empty collection, so no match reads as none.
+    collection: filtered.slice((page - 1) * limit, page * limit),
     metadata: {
       totalCount: filtered.length,
       totalPages: Math.ceil(filtered.length / limit),

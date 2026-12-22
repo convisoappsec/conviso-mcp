@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { compactResult } from '../src/conviso_mcp/compact.js';
 import * as astRules from '../src/conviso_mcp/ast_rules.js';
 import * as dashboards from '../src/conviso_mcp/custom_dashboards.js';
 import {
@@ -122,18 +123,25 @@ test('get_ast_rules filters, paginates and counts the whole catalog', async () =
   assert.deepEqual(calls[0].variables, { companyId: 1, assetId: null, withAsset: false });
 
   const python = await getAstRules(execute, { company_id: 1, languages: ['Python'], mode: 'ENABLED' });
-  assert.deepEqual(python.rules.map((r) => r.id), ['rules.baseline.python.pickle', 'custom.python.print']);
+  assert.deepEqual(python.collection.map((r) => r.id), ['rules.baseline.python.pickle', 'custom.python.print']);
 
   const custom = await getAstRules(execute, { company_id: 1, custom: true });
-  assert.deepEqual(custom.rules.map((r) => r.id), ['custom.python.print']);
+  assert.deepEqual(custom.collection.map((r) => r.id), ['custom.python.print']);
 
   const severe = await getAstRules(execute, { company_id: 1, severities: ['HIGH', 'medium'], search: 'BASELINE' });
-  assert.deepEqual(severe.rules.map((r) => r.id), ['rules.baseline.python.pickle', 'rules.baseline.java.xxe']);
+  assert.deepEqual(severe.collection.map((r) => r.id), ['rules.baseline.python.pickle', 'rules.baseline.java.xxe']);
 
   const page2 = await getAstRules(execute, { company_id: 1, page: 2, limit: 3 });
-  assert.deepEqual(page2.rules.map((r) => r.id), ['custom.python.print']);
+  assert.deepEqual(page2.collection.map((r) => r.id), ['custom.python.print']);
   assert.deepEqual(page2.metadata, { totalCount: 4, totalPages: 2, currentPage: 2, limitValue: 3 });
   assert.equal(page2.summary.total, 4);
+});
+
+test('get_ast_rules with no match still says so after compactResult', async () => {
+  const { execute } = fakeExecute({ AstRules: rulesHandler() });
+  const result = compactResult(await getAstRules(execute, { company_id: 1, search: 'no-such-rule' }), { companyId: 1 });
+  assert.deepEqual(result.collection, []);
+  assert.equal(result.metadata.totalCount, 0);
 });
 
 test('get_ast_rules reports SAST switched off at the level it reads', async () => {
@@ -156,7 +164,7 @@ test('get_ast_rules with asset_id reads the asset level in the same request', as
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].variables, { companyId: 1, assetId: 7, withAsset: true });
   assert.match(calls[0].query, /asset: astConfig\(companyId: \$companyId, assetId: \$assetId, includeCustomRules: true\) @include\(if: \$withAsset\)/);
-  const xxe = result.rules.find((r) => r.id === 'rules.baseline.java.xxe');
+  const xxe = result.collection.find((r) => r.id === 'rules.baseline.java.xxe');
   assert.equal(xxe.mode, 'ENABLED');
   assert.equal(xxe.company_mode, 'DISABLED');
   assert.match(result.notes[0], /Restore Defaults/);
@@ -682,11 +690,12 @@ test('mapAstError turns NOT_AUTHORIZED into a 403 with a hint and leaves other e
   await assert.rejects(getAstRules(execute, { company_id: 1 }), (e) => e.status === 403);
 });
 
-test('the AST and dashboard modules send exactly the dedicated mutations, which stay out of execute_mutation', () => {
+test('the AST, dashboard and upload modules send exactly the dedicated mutations, which stay out of execute_mutation', () => {
   const sentBy = (mod) => Object.values(mod)
     .filter((v) => typeof v === 'string' && /^\s*mutation\b/.test(v))
     .map((v) => /mutation\s+\w+\([^)]*\)\s*{\s*(\w+)/.exec(v)[1]);
   assert.deepEqual(sentBy(astRules).sort(), ['createAstCustomRule', 'deleteAstCustomRule', 'updateAstConfig']);
-  assert.deepEqual([...sentBy(astRules), ...sentBy(dashboards)].sort(), [...DEDICATED_MUTATIONS].sort());
+  const uploads = ['addActivityAttachment', 'createAttachment', 'generateEntityFileUploadUrl']; // sent by uploads.js
+  assert.deepEqual([...sentBy(astRules), ...sentBy(dashboards), ...uploads].sort(), [...DEDICATED_MUTATIONS].sort());
   for (const name of DEDICATED_MUTATIONS) assert.equal(isKnownMutation(name), false, `${name} must not be in the generic catalog`);
 });

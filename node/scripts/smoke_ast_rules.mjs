@@ -83,7 +83,7 @@ function expect(label, actual, expected) {
 
 async function modeOf(level) {
   const r = await gql.get_ast_rules({ company_id: companyId, asset_id: level ?? undefined, search: ruleId, limit: 5 });
-  return r.rules.find((x) => x.id === ruleId)?.mode ?? null;
+  return r.collection.find((x) => x.id === ruleId)?.mode ?? null;
 }
 
 async function assetOverridesSast() {
@@ -97,7 +97,7 @@ async function assetOverridesSast() {
 
 const listed = await step(`get_ast_rules(${companyId})`, async () => {
   const r = await gql.get_ast_rules({ company_id: companyId, limit: 3 });
-  console.log(`  summary ${JSON.stringify(r.summary)}; first: ${r.rules.map((x) => x.id).join(', ')}`);
+  console.log(`  summary ${JSON.stringify(r.summary)}; first: ${r.collection.map((x) => x.id).join(', ')}`);
   expect('sast_enabled is a boolean', typeof r.sast_enabled, 'boolean');
   return r;
 });
@@ -125,7 +125,7 @@ await step('rules the scanner rejects are refused before any request', async () 
     }
   }
   const left = await gql.get_ast_rules({ company_id: companyId, search: 'mcp', custom: true });
-  expect('nothing was created', left.rules.filter((x) => x.id === ruleId || x.id.includes('.rules.smoke')).length, 0);
+  expect('nothing was created', left.collection.filter((x) => x.id === ruleId || x.id.includes('.rules.smoke')).length, 0);
 });
 
 if (assetId !== null && await assetOverridesSast()) {
@@ -188,7 +188,7 @@ try {
       expect('company mode', await modeOf(null), 'ENABLED');
       expect('asset keeps its own mode', await modeOf(assetId), 'DISABLED');
       const r = await gql.get_ast_rules({ company_id: companyId, asset_id: assetId, search: ruleId });
-      expect('company_mode shown on the asset', r.rules[0]?.company_mode, 'ENABLED');
+      expect('company_mode shown on the asset', r.collection[0]?.company_mode, 'ENABLED');
     });
   }
 

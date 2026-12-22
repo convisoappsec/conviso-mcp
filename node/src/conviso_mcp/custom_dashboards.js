@@ -236,20 +236,17 @@ async function run(execute, query, variables, context) {
 
 // --- Catalog --------------------------------------------------------------------
 
-const catalogCache = new Map();
-
-export function clearCatalogCache() {
-  catalogCache.clear();
-}
-
-export async function fetchCatalog(execute, companyId, { now = Date.now() } = {}) {
+// cache: a Map owned by one caller's GraphQLClient. There is no module-wide cache: in HTTP
+// mode one process serves many users, and a catalog fetched with one user's credentials
+// must not answer another user's call without the Platform checking their permission.
+export async function fetchCatalog(execute, companyId, { cache = null, now = Date.now() } = {}) {
   const cacheKey = String(companyId);
-  const hit = catalogCache.get(cacheKey);
+  const hit = cache?.get(cacheKey);
   if (hit && now - hit.at < CATALOG_TTL_MS) return hit.catalog;
   const data = await run(execute, CATALOG_QUERY, { companyId }, { companyId });
   const catalog = data?.customDashboardMetricCatalog;
   if (!catalog) throw publicError(502, 'The platform did not return the Metrics Studio catalog.');
-  catalogCache.set(cacheKey, { at: now, catalog });
+  cache?.set(cacheKey, { at: now, catalog });
   return catalog;
 }
 
@@ -682,8 +679,47 @@ export async function previewDefinition(execute, companyId, definition, { concur
 
 // --- Tool entry points --------------------------------------------------------------
 
-export async function getCustomDashboardCatalog(execute, { company_id }) {
-  return summarizeCatalog(await fetchCatalog(execute, company_id));
+/**
+ * The catalog in two steps, so a client does not receive all of it (about 39k characters)
+ * to build one widget: without metric ids, what each metric measures; with them, the full
+ * entry of those metrics and only the dimensions their groupings use.
+ */
+export function catalogOverview(summary) {
+  return {
+    definition_version: summary.definition_version,
+    metrics: summary.metrics.map((m) => compact({
+      metric: m.metric,
+      label: m.label,
+      description: m.description,
+      time_basis: m.time_basis,
+    })),
+    next_step: 'Call again with metrics = the metric ids you will use, to get their filters, groupings (allowed groupBy), visualizations, parameters, max_limit, record_list_columns, semantics and the values of the dimensions they group by.',
+  };
+}
+
+const metricKeyOf = (ref) => String(ref).trim().split('@')[0];
+
+export function catalogDetail(summary, ids) {
+  const wanted = ids.map((id) => String(id).trim()).filter(Boolean);
+  const matches = (m, id) => m.metric === id || metricKeyOf(m.metric) === metricKeyOf(id);
+  const metrics = summary.metrics.filter((m) => wanted.some((id) => matches(m, id)));
+  const unknown = wanted.filter((id) => !summary.metrics.some((m) => matches(m, id)));
+  const used = new Set(metrics.flatMap((m) => (m.groupings || []).flat()).filter((k) => typeof k === 'string'));
+  return compact({
+    definition_version: summary.definition_version,
+    metrics,
+    unknown_metrics: unknown.length ? unknown : undefined,
+    dimensions: summary.dimensions.filter((d) => used.has(d.key)),
+    vocabularies: summary.vocabularies,
+    limits: summary.limits,
+    widget_sizes: summary.widget_sizes,
+    how_to_read: summary.how_to_read,
+  });
+}
+
+export async function getCustomDashboardCatalog(execute, { company_id, metrics }, { cache } = {}) {
+  const summary = summarizeCatalog(await fetchCatalog(execute, company_id, { cache }));
+  return Array.isArray(metrics) && metrics.length ? catalogDetail(summary, metrics) : catalogOverview(summary);
 }
 
 export async function listCustomDashboards(execute, { company_id, search, ownership, page = 1, limit = 25 } = {}, { appUrl } = {}) {
@@ -721,9 +757,9 @@ function specOf(args) {
   };
 }
 
-export async function createCustomDashboard(execute, args = {}, { appUrl } = {}) {
+export async function createCustomDashboard(execute, args = {}, { appUrl, cache } = {}) {
   const companyId = args.company_id;
-  const catalog = await fetchCatalog(execute, companyId);
+  const catalog = await fetchCatalog(execute, companyId, { cache });
   const definition = buildDefinition(specOf(args), catalog);
   if (args.dry_run) {
     return previewDefinition(execute, companyId, definition, { concurrency: catalog.limits?.clientConcurrency });
@@ -739,7 +775,7 @@ export async function createCustomDashboard(execute, args = {}, { appUrl } = {})
   };
 }
 
-export async function updateCustomDashboard(execute, args = {}, { appUrl } = {}) {
+export async function updateCustomDashboard(execute, args = {}, { appUrl, cache } = {}) {
   const companyId = args.company_id;
   if (!Number.isInteger(args.expected_version)) {
     throw publicError(400, 'expected_version is required: pass the lock_version returned by get_custom_dashboard.');
@@ -751,7 +787,7 @@ export async function updateCustomDashboard(execute, args = {}, { appUrl } = {})
   if (current.lockVersion !== args.expected_version) {
     throw publicError(409, `The dashboard is at lock_version ${current.lockVersion}, not ${args.expected_version}: it changed since it was read. Call get_custom_dashboard, apply the change to the current definition and retry.`);
   }
-  const catalog = await fetchCatalog(execute, companyId);
+  const catalog = await fetchCatalog(execute, companyId, { cache });
   const definition = buildDefinition(specOf(args), catalog, current.definition);
   if (args.dry_run) {
     return previewDefinition(execute, companyId, definition, { concurrency: catalog.limits?.clientConcurrency });
