@@ -140,7 +140,9 @@ AST Global Config → SAST → Rules** (company defaults) and in each asset's sc
    rule of the company in one run, and a rule it rejects stops that run, so the tool refuses,
    before sending anything, what Opengrep is known to reject: a language it does not support,
    more than one detection field, negations or `metavariable-*` inside `pattern_either`, a
-   `metavariable-*` operator without its required keys, and `metavariable-name`.
+   `pattern` with the languages `regex` or `none` (use `pattern_regex`), a `metavariable-*` operator
+   without its required keys, with a wrong type in an optional one or with a key Semgrep does not
+   know, and `metavariable-name`.
 4. `delete_ast_custom_rule({ company_id, rule_id })` deletes a custom rule. Conviso rules cannot
    be deleted, only disabled. The platform keeps a deleted rule's mode settings, and a disabled
    one would apply again to a future rule created with the same id, so the tool sets the rule

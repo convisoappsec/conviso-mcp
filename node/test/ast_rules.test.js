@@ -294,8 +294,11 @@ test('create_ast_custom_rule refuses a language the scanner does not support, be
   await assert.rejects(createAstCustomRule(execute, { ...args, languages: [] }), (e) => e.status === 400);
   assert.equal(calls.length, 0);
   // Names and aliases the engine accepts, in any case; the catalog is not the list.
-  for (const languages of [['Python'], ['JS', 'typescript'], ['c#', 'hcl', 'dockerfile'], ['regex'], ['none'], ['generic'], ['elixir', 'move_on_aptos']]) {
+  for (const languages of [['Python'], ['JS', 'typescript'], ['c#', 'hcl', 'dockerfile'], ['generic'], ['elixir', 'move_on_aptos']]) {
     assert.equal(validateCustomRule({ ...args, languages }), 'custom.x', JSON.stringify(languages));
+  }
+  for (const languages of [['regex'], ['none']]) {
+    assert.equal(validateCustomRule({ ...args, pattern: undefined, pattern_regex: 'a', languages }), 'custom.x', JSON.stringify(languages));
   }
 });
 
@@ -437,6 +440,48 @@ test('create_ast_custom_rule refuses clearly broken detection fields, before any
     [{ patterns: [{ pattern: '$X' }, { 'metavariable-name': { metavariable: '$X', modules: ['os'] } }] }, /metavariable-name/],
     [{ patterns: [{ 'pattern-regex': ['a'] }] }, /^patterns\[0\]\.pattern-regex must be a regular expression/],
     [{ patterns: [{ pattern: 'a' }, { 'pattern-not-regex': 1 }] }, /pattern-not-regex must be a regular expression/],
+    // The languages regex and none take regexes only, at any depth.
+    [{ languages: ['regex'], pattern: 'a' }, /^pattern is not allowed with the languages regex and none/],
+    [{ languages: ['none'], pattern: 'a' }, /^pattern is not allowed with the languages regex and none/],
+    [{ languages: ['python', 'Regex'], pattern: 'a' }, /^pattern is not allowed with the languages regex and none/],
+    [{ languages: ['generic', 'none'], pattern: 'a' }, /^pattern is not allowed with the languages regex and none/],
+    [{ languages: ['regex'], patterns: [{ pattern: 'secret[' }] }, /^patterns\[0\]\.pattern is not allowed with/],
+    [{ languages: ['regex'], pattern_either: [{ patterns: [{ pattern: 'a' }] }] }, /^pattern_either\[0\]\.patterns\[0\]\.pattern is not allowed with/],
+    [{ languages: ['regex'], patterns: [{ 'pattern-regex': '(?<X>a)' }, { 'metavariable-pattern': { metavariable: '$X', language: 'python', pattern: 'a' } }] }, /metavariable-pattern\.pattern is not allowed with/],
+    // Optional keys with a wrong type or value, null included.
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-analysis': { metavariable: '$X', analyzer: 'bogus' } }] }, /analyzer must be one of entropy, entropy_v2, redos/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-analysis': { metavariable: '$X', analyzer: 'Entropy' } }] }, /analyzer must be one of entropy, entropy_v2, redos/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: null } }] }, /metavariable-type\.type must be/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', types: 'int' } }] }, /metavariable-type\.types must be/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', types: [5] } }] }, /metavariable-type\.types must be/],
+    // Keys outside Opengrep's schema: they stop the scan as soon as any rule fails to parse.
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-analysis': { metavariable: '$X', analyzer: 'entropy', options: {} } }] }, /metavariable-analysis has keys Semgrep does not accept there/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-regex': { metavariable: '$X', regex: 'a', options: {} } }] }, /metavariable-regex has keys Semgrep does not accept there/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-comparison': { metavariable: '$X', comparison: '$X > 1', options: {} } }] }, /metavariable-comparison has keys Semgrep does not accept there/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 'int', options: {} } }] }, /metavariable-type has keys Semgrep does not accept there/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-pattern': { metavariable: '$X', pattern: 'a', options: {} } }] }, /metavariable-pattern has keys Semgrep does not accept there/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 'int', types: ['str'] } }] }, /metavariable-type needs type .* or types .*, not both/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-pattern': { metavariable: '$X', language: 'Generic', pattern: 'a' } }] }, /metavariable-pattern\.language must be written in lower case: "generic"/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', language: 'REGEX', type: 'int' } }] }, /metavariable-type\.language must be written in lower case: "regex"/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-regex': { metavariable: '$X', regex: 'a', 'constant-propagation': 'true' } }] }, /constant-propagation must be true or false/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-regex': { metavariable: '$X', regex: 'a', 'constant-propagation': null } }] }, /constant-propagation must be true or false/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-comparison': { comparison: '$X > 1', strip: 'true' } }] }, /metavariable-comparison\.strip must be true or false/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-comparison': { comparison: '$X > 1', strip: null } }] }, /metavariable-comparison\.strip must be true or false/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-comparison': { comparison: '$X > 1', base: '16' } }] }, /metavariable-comparison\.base must be an integer/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-comparison': { comparison: '$X > 1', base: 1.5 } }] }, /metavariable-comparison\.base must be an integer/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-comparison': { comparison: '$X > 1', base: null } }] }, /metavariable-comparison\.base must be an integer/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-comparison': { comparison: '$X > 1', metavariable: 5 } }] }, /metavariable-comparison\.metavariable must be a string/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-comparison': { comparison: '$X > 1', metavariable: null } }] }, /metavariable-comparison\.metavariable must be a string/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 'int', types: 'int' } }] }, /metavariable-type needs type .* not both/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 'int', types: [5] } }] }, /metavariable-type needs type .* not both/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 'int', types: null } }] }, /metavariable-type needs type .* not both/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 5, types: ['int'] } }] }, /metavariable-type needs type .* not both/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: null, types: ['int'] } }] }, /metavariable-type needs type .* not both/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 'int', language: 5 } }] }, /metavariable-type\.language must be a language name/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 'int', language: null } }] }, /metavariable-type\.language must be a language name/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 'int', language: 'pyhton' } }] }, /metavariable-type\.language has "pyhton"/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-type': { metavariable: '$X', type: 'int', language: 'python ' } }] }, /metavariable-type\.language must be a language name, without spaces/],
+    [{ patterns: [{ pattern: '$X' }, { 'metavariable-pattern': { metavariable: '$X', language: 'python ', pattern: 'a' } }] }, /metavariable-pattern\.language must be a language name, without spaces/],
   ];
   for (const [fields, message] of refused) {
     await assert.rejects(createAstCustomRule(execute, { ...args, ...fields }),
@@ -457,7 +502,17 @@ test('create_ast_custom_rule refuses clearly broken detection fields, before any
     { languages: ['html'], pattern: '<a>:)</a>' },
     { languages: ['dockerfile'], pattern: 'RUN echo :)' },
     { languages: ['yaml'], pattern: 'msg: :)' },
-    { languages: ['regex'], patterns: [{ pattern: 'secret[' }] },
+    // regex refuses only the pattern operator.
+    { languages: ['regex'], pattern_regex: 'secret\\[' },
+    { languages: ['regex'], patterns: [{ 'pattern-regex': '(?<X>a)' }, { 'pattern-not': 'b' }, { 'pattern-inside': 'c' }, { 'metavariable-regex': { metavariable: '$X', regex: 'a' } }] },
+    { patterns: [
+      { pattern: 'f($X)' },
+      { 'metavariable-regex': { metavariable: '$X', regex: 'a', 'constant-propagation': true } },
+      { 'metavariable-comparison': { metavariable: '$X', comparison: '$X > 1', strip: true, base: 16 } },
+      { 'metavariable-type': { metavariable: '$X', types: ['str'], language: 'Python' } },
+      { 'metavariable-analysis': { metavariable: '$X', analyzer: 'entropy_v2' } },
+      { 'metavariable-analysis': { metavariable: '$X', analyzer: 'redos' } },
+    ] },
     { pattern: 'f(`${a}`)' },
     { pattern_regex: '([' },
     { patterns: [

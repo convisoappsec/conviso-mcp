@@ -406,6 +406,21 @@ const CODE_OPERATORS = new Set(['pattern', 'pattern-inside', 'pattern-not', 'pat
 const REGEX_OPERATORS = new Set(['pattern-regex', 'pattern-not-regex']);
 // The pattern keys of a metavariable-pattern, which takes exactly one.
 const METAVARIABLE_PATTERN_KEYS = ['pattern', 'patterns', 'pattern-either', 'pattern-regex'];
+// Every key each metavariable-* operator takes (Opengrep's rule_schema_v1.yaml). An unknown key
+// may run at first, but when any rule of the company has a parse error, Opengrep checks them
+// all against that schema, and one it rejects stops the scan.
+const METAVARIABLE_KEYS = {
+  'metavariable-regex': ['metavariable', 'regex', 'constant-propagation'],
+  'metavariable-comparison': ['metavariable', 'comparison', 'strip', 'base'],
+  'metavariable-type': ['metavariable', 'type', 'types', 'language'],
+  'metavariable-analysis': ['metavariable', 'analyzer'],
+  'metavariable-pattern': ['metavariable', 'language', ...METAVARIABLE_PATTERN_KEYS],
+};
+// Nested in a metavariable-* operator, these names stop the scan unless they are in lower case.
+const EXTENDED_LANGUAGES = new Set(['generic', 'regex', 'none', 'spacegrep', 'aliengrep']);
+const ANALYZERS = ['entropy', 'entropy_v2', 'redos'];
+// Rules in these languages take regexes only: `pattern` anywhere in one stops the scan.
+const REGEX_ONLY_LANGUAGES = new Set(['regex', 'none']);
 const CLOSERS = { ')': '(', ']': '[', '}': '{' };
 // Languages where the bracket check is skipped: free-text languages, whose patterns are not code,
 // and markup and config languages, where a bracket may be plain text (<a>:)</a>, RUN echo :)).
@@ -450,6 +465,24 @@ function bracketProblem(code, { quotes, slashes }) {
   return stack.length ? `an unclosed "${stack.at(-1)}"` : null;
 }
 
+/** Optional keys: when present, Semgrep checks their type, and a wrong one stops the scan. */
+function checkOptional(value, key, where, valid, expected) {
+  if (value[key] !== undefined && !valid(value[key])) throw publicError(400, `${where}.${key} must be ${expected}.`);
+}
+const isText = (v) => typeof v === 'string' && v.trim() !== '';
+
+function checkNestedLanguage(value, where) {
+  if (value.language === undefined) return;
+  if (typeof value.language !== 'string' || value.language !== value.language.trim()) {
+    throw publicError(400, `${where}.language must be a language name, without spaces around it.`);
+  }
+  checkLanguages([value.language], `${where}.language`);
+  const lower = languageKey(value.language);
+  if (EXTENDED_LANGUAGES.has(lower) && value.language !== lower) {
+    throw publicError(400, `${where}.language must be written in lower case: "${lower}".`);
+  }
+}
+
 function checkCodePattern(code, where, ctx) {
   if (typeof code !== 'string' || !code.trim()) {
     throw publicError(400, `${where} must be a non-empty Semgrep pattern.`);
@@ -478,21 +511,31 @@ function checkMetavariable(key, value, where, ctx) {
   if (!isObject(value)) {
     throw publicError(400, `${where} must be an object, e.g. {"metavariable": "$X", ...}.`);
   }
+  const unknown = Object.keys(value).filter((k) => !METAVARIABLE_KEYS[key].includes(k));
+  if (unknown.length) {
+    throw publicError(400, `${where} has keys Semgrep does not accept there, which can stop the whole scan. It takes only ${METAVARIABLE_KEYS[key].join(', ')}.`);
+  }
   if (key === 'metavariable-comparison') {
     requireString(value, 'comparison', where);
+    checkOptional(value, 'metavariable', where, isText, 'a string');
+    checkOptional(value, 'strip', where, (v) => typeof v === 'boolean', 'true or false');
+    checkOptional(value, 'base', where, Number.isInteger, 'an integer');
     return;
   }
   requireString(value, 'metavariable', where);
   if (key === 'metavariable-regex') {
     checkRegex(value.regex, `${where}.regex`);
+    checkOptional(value, 'constant-propagation', where, (v) => typeof v === 'boolean', 'true or false');
   } else if (key === 'metavariable-analysis') {
     requireString(value, 'analyzer', where);
+    checkOptional(value, 'analyzer', where, (v) => ANALYZERS.includes(v), `one of ${ANALYZERS.join(', ')}`);
   } else if (key === 'metavariable-type') {
-    const types = value.types;
-    const hasTypes = Array.isArray(types) && types.length && types.every((t) => typeof t === 'string' && t.trim());
-    if (!(typeof value.type === 'string' && value.type.trim()) && !hasTypes) {
-      throw publicError(400, `${where} needs type (a string) or types (a list of strings).`);
+    if ((value.type === undefined) === (value.types === undefined)) {
+      throw publicError(400, `${where} needs type (a string) or types (a list of strings), not both.`);
     }
+    checkOptional(value, 'type', where, isText, 'a string: metavariable-type needs type (a string) or types (a list of strings)');
+    checkOptional(value, 'types', where, (v) => Array.isArray(v) && v.length > 0 && v.every(isText), 'a list of strings: metavariable-type needs type or types');
+    checkNestedLanguage(value, where);
   } else if (key === 'metavariable-pattern') {
     const given = METAVARIABLE_PATTERN_KEYS.filter((k) => value[k] !== undefined);
     if (given.length !== 1) {
@@ -500,9 +543,8 @@ function checkMetavariable(key, value, where, ctx) {
     }
     let inner = ctx;
     if (value.language !== undefined) {
-      if (typeof value.language !== 'string') throw publicError(400, `${where}.language must be a language name.`);
-      checkLanguages([value.language], `${where}.language`);
-      inner = { brackets: !NO_BRACKET_CHECK_LANGUAGES.has(languageKey(value.language)) };
+      checkNestedLanguage(value, where);
+      inner = { ...ctx, brackets: !NO_BRACKET_CHECK_LANGUAGES.has(languageKey(value.language)) };
     }
     checkOperator(given[0], value[given[0]], `${where}.${given[0]}`, inner);
   }
@@ -510,6 +552,9 @@ function checkMetavariable(key, value, where, ctx) {
 
 /** One operator and its value, checked recursively. */
 function checkOperator(key, value, where, ctx) {
+  if (key === 'pattern' && ctx.regexOnly) {
+    throw publicError(400, `${where} is not allowed with the languages regex and none, which take regexes only: use pattern_regex, or pattern-regex inside a list.`);
+  }
   if (CODE_OPERATORS.has(key)) checkCodePattern(value, where, ctx);
   else if (REGEX_OPERATORS.has(key)) checkRegex(value, where);
   else if (key === 'patterns') checkOperatorList(value, where, ctx, PATTERNS_OPERATORS);
@@ -552,9 +597,10 @@ function checkDetection(args) {
     throw publicError(400, `Give exactly one of ${DETECTION_FIELDS.join(', ')}${got}. Semgrep rejects a rule with none or more than one, and the whole scan stops. To combine operators, list them in patterns.`);
   }
   const ctx = {
+    regexOnly: (args.languages || []).some((l) => REGEX_ONLY_LANGUAGES.has(languageKey(l))),
     brackets: !(args.languages || []).some((l) => NO_BRACKET_CHECK_LANGUAGES.has(languageKey(l))),
   };
-  if (args.pattern !== undefined) checkCodePattern(args.pattern, 'pattern', ctx);
+  if (args.pattern !== undefined) checkOperator('pattern', args.pattern, 'pattern', ctx);
   if (args.pattern_regex !== undefined) checkRegex(args.pattern_regex, 'pattern_regex');
   if (args.patterns !== undefined) checkOperatorList(args.patterns, 'patterns', ctx, PATTERNS_OPERATORS);
   if (args.pattern_either !== undefined) checkOperatorList(args.pattern_either, 'pattern_either', ctx, EITHER_OPERATORS);
