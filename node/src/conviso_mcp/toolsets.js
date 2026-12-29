@@ -23,6 +23,7 @@ export const TOOLSETS = {
     'get_custom_dashboard_catalog', 'get_custom_dashboards', 'get_custom_dashboard',
     'create_custom_dashboard', 'update_custom_dashboard',
   ],
+  ast_rules: ['get_ast_rules', 'set_ast_rules_mode', 'create_ast_custom_rule', 'delete_ast_custom_rule'],
   tickets: ['get_tickets', 'get_ticket', 'create_ticket'],
   users: ['get_users'],
   timeline: ['get_object_timeline'],
