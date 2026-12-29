@@ -16,7 +16,7 @@ export const TOOLSETS = {
     'get_requirements', 'get_requirement', 'get_project_requirements', 'get_project_requirement_activities',
     'get_activity_attachments', 'read_activity_attachment',
   ],
-  assets: ['get_asset', 'get_assets', 'get_branches', 'create_asset', 'get_applications', 'get_application'],
+  assets: ['get_asset', 'get_assets', 'get_branches', 'create_asset', 'create_host', 'get_host_operation', 'get_applications', 'get_application'],
   scans: ['get_scan_histories', 'get_asset_scans_count', 'get_sbom_components', 'run_dast'],
   metrics: ['get_mttr_over_time', 'get_overall_risk_score_history'],
   dashboards: [

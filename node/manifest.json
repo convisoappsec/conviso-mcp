@@ -206,6 +206,14 @@
       "description": "Curated shortcut: create a project, optionally associating requirements (requirement_ids) and assets (asset_ids)."
     },
     {
+      "name": "create_host",
+      "description": "Register individual IPv4 or IPv6 inventory hosts asynchronously."
+    },
+    {
+      "name": "get_host_operation",
+      "description": "Read the status of a host creation operation."
+    },
+    {
       "name": "create_asset",
       "description": "Curated shortcut: create an asset."
     },

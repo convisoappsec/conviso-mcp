@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
+import { buildHostInput, createHost, getHostOperation } from './host_address.js';
 import { ASSET_TYPES, GraphQLClient, assertAssetTypeChosen, buildCreateAssetInput } from './graphql_client.js';
 import { listMutations, describeMutation, buildMutationQuery } from './mutations.js';
 import { executeMutationNeedsPolicy } from './operation_allowlist.js';
@@ -408,7 +409,7 @@ function buildServer(credentials, { localFiles = false } = {}) {
 
   tool('get_assets', {
     title: 'List Assets',
-    desc: 'List a company\'s assets, 25 per page by default. Filters: name or search (contains), tags, technology, business_impact (LOW, MEDIUM, HIGH, NOT_DEFINED), exploitability (INTERNET_FACING, INTERNAL, NOT_DEFINED), asset_type (inventory section: repository, fqdn or api; cloud and certificate also work), environment_compromised, covered_by_scan, extra_filters (raw AssetsSearch keys). sort_by updated_at, name, business_impact or risk_score, with order.',
+    desc: 'List a company\'s assets, 25 per page by default. Filters: name or search (contains), tags, technology, business_impact (LOW, MEDIUM, HIGH, NOT_DEFINED), exploitability (INTERNET_FACING, INTERNAL, NOT_DEFINED), asset_type (inventory section: repository, fqdn, api, host, cloud or certificate), environment_compromised, covered_by_scan, extra_filters (raw AssetsSearch keys). sort_by updated_at, name, business_impact or risk_score, with order.',
     schema: z.object({
       company_id: z.number(),
       page: PAGE(),
@@ -843,6 +844,28 @@ function buildServer(credentials, { localFiles = false } = {}) {
     }),
     write: true,
   }, (a) => gql.create_project(a));
+
+  tool('create_host', {
+    title: 'Create Inventory Hosts',
+    desc: 'Register individual IPv4 or IPv6 addresses in Hosts and Networks. Separate addresses with commas, whitespace or newlines. No CIDRs or ranges. Check operation.id with get_host_operation instead of resubmitting pending requests.',
+    schema: z.object({
+      company_id: z.number().int().positive(),
+      addresses: z.string().min(1),
+      network_zone: z.string().trim().min(1).optional(),
+      business_impact: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional(),
+      exploitability: z.enum(['INTERNET_FACING', 'INTERNAL']).optional(),
+      data_classification: z.array(z.string().trim().min(1)).optional(),
+      tags: z.array(z.string().trim().min(1)).optional(),
+    }),
+    write: true,
+    validate: buildHostInput,
+  }, (a) => createHost(gql, a));
+
+  tool('get_host_operation', {
+    title: 'Get Host Creation Status',
+    desc: 'Read the state, counts and failure of a create_host operation using its operation ID, not an asset ID.',
+    schema: z.object({ operation_id: z.string().trim().min(1) }),
+  }, (a) => getHostOperation(gql, a.operation_id));
 
   tool('create_asset', {
     title: 'Create Asset',
