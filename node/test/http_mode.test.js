@@ -152,6 +152,8 @@ test('isLoopbackBind', () => {
 let upstream;
 let upstreamPort;
 const seen = [];
+// Answers the calls made with the key 'slow' are waiting for: a test releases them.
+const held = [];
 
 before(async () => {
   upstream = http.createServer((req, res) => {
@@ -174,10 +176,14 @@ before(async () => {
         res.writeHead(401, { 'Content-Type': 'application/json' }).end('{}');
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        data: { companies: { collection: [{ id: '1', label: 'Acme' }], metadata: { totalCount: 1 } } },
-      }));
+      const answer = () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          data: { companies: { collection: [{ id: '1', label: 'Acme' }], metadata: { totalCount: 1 } } },
+        }));
+      };
+      if (req.headers['x-api-key'] === 'slow') held.push(answer);
+      else answer();
     });
   });
   await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
@@ -219,7 +225,7 @@ async function startServer(env = {}) {
     });
     child.on('exit', (code) => { clearTimeout(timer); rejectP(new Error(`exited ${code}: ${err}`)); });
   });
-  return { url: `http://127.0.0.1:${port}`, port, stop: () => child.kill() };
+  return { url: `http://127.0.0.1:${port}`, port, child, stop: () => child.kill() };
 }
 
 // node:http rather than fetch, which will not let a test choose the Host and Origin.
@@ -462,5 +468,35 @@ test('stdio: a .env in the working directory cannot turn on HTTP or move the Pla
     assert.match(err, /running on stdio/);
   } finally {
     child.kill();
+  }
+});
+
+test('HTTP: SIGTERM stops new connections, lets the call in flight answer, then exits', async () => {
+  const srv = await startServer();
+  try {
+    const exited = new Promise((r) => srv.child.on('exit', (code, signal) => r({ code, signal })));
+    held.length = 0;
+    // fetch keeps its connection open after the answer, as the chat's client does.
+    const call = rpc(srv.url, 'tools/call', { name: 'get_companies', arguments: {} }, { 'X-Api-Key': 'slow' });
+    call.catch(() => {});
+    while (!held.length) await new Promise((r) => setTimeout(r, 10));
+
+    srv.child.kill('SIGTERM');
+    const refused = async () => {
+      try { await rawPost(srv.port, '/mcp'); return false; } catch (err) { return err.code === 'ECONNREFUSED'; }
+    };
+    while (!(await refused())) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(srv.child.exitCode, null, 'it must wait for the call in flight');
+
+    held[0]();
+    const { status, body } = await call;
+    assert.equal(status, 200);
+    assert.match(body.result.content[0].text, /Acme/);
+
+    const answered = Date.now();
+    assert.deepEqual(await exited, { code: 0, signal: null });
+    assert.ok(Date.now() - answered < 2_000, 'an idle keep-alive connection must not hold the exit');
+  } finally {
+    srv.child.kill('SIGKILL');
   }
 });
