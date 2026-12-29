@@ -44,8 +44,9 @@ jobs:
 
           This pull request merges changes from the `staging` branch into the `main` branch.
 
-          Merging it deploys the MCP to the chat's production sidecar (production.yml) when the
-          image changed. Store releases (npm, .mcpb, Cursor) still need their own vX.Y.Z tag.
+          Merging it deploys nothing by itself. When the image changed, cvs-agent-chat opens a
+          pull request there to move the chat's sidecar to it. Store releases (npm, .mcpb,
+          Cursor) still need their own vX.Y.Z tag.
 
           ## Cards Related
 
