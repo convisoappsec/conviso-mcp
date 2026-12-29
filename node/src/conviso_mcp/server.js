@@ -1056,6 +1056,9 @@ if (PORT) {
     res.on('close', () => {
       transport?.close();
       server?.close();
+      // Shutting down (see SIGTERM below): the client may keep this connection open for a
+      // next request, and the exit would wait for it.
+      if (!httpServer.listening) httpServer.closeIdleConnections();
     });
     // Everything inside the try: this handler is async, and an exception that escaped it
     // would be an unhandled rejection, which ends the process and every user's call with it.
@@ -1078,6 +1081,14 @@ if (PORT) {
   httpServer.on('error', (err) => {
     console.error(`[!] Could not listen on ${HOST ?? 'every interface'}, port ${PORT}: ${err.code || err.message}`);
     process.exit(1);
+  });
+
+  // In a container Node is PID 1, which the kernel does not kill on a SIGTERM it has no
+  // handler for: the pod would wait out its grace period (30 s) for the SIGKILL. The calls in
+  // flight still answer. A second SIGTERM, with no handler left, ends it at once elsewhere.
+  process.once('SIGTERM', () => {
+    console.error('Conviso MCP Server stopping (SIGTERM)');
+    httpServer.close(() => process.exit(0));
   });
 
   const onListening = () => {
