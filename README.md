@@ -243,19 +243,15 @@ once the list arrived.
 ### The Conviso chat sidecar
 
 The Conviso chat ([cvs-agent-chat](https://github.com/convisoappsec/cvs-agent-chat)) runs
-this server in HTTP mode as a sidecar in its own pod, so a tool changed here reaches the
-chat with no change there. Deploys follow the platform-backend flow, driven by pull requests:
+this server in HTTP mode as a sidecar in its own pod. Its repository builds the image from
+`node/Dockerfile` here, at a commit it pins, and deploys it. When something that goes into
+the image changes on `main` (`node/src`, `package.json`, the lockfile or the `Dockerfile`),
+a workflow there opens the pull request that moves the pin, and its tests run against the
+new tool list before it reaches the chat.
 
-1. A feature branch goes into `staging` through a PR (`tests.yml` runs on it).
-2. The merge runs `pre-release.yml`: it builds `node/Dockerfile` into an image tagged with
-   the commit SHA, pushes it to the staging ECR, points the `conviso-mcp` sidecar in
-   `k8s_clusters_state`'s `apps/staging/cvs-agent-chat/deploy.yml` at it (Argo CD rolls the
-   chat's pod) and scans the image. `create_pull_request_to_main.yml` opens the
-   `staging` → `main` PR.
-3. Merging that PR runs `production.yml`, which does the same for production.
+Nothing in this repository deploys, and no deploy secret belongs here: it is public, and
+anyone with write access can push a workflow that reads the repository's secrets.
 
-Only changes to what goes into the image (`node/src`, `package.json`, the lockfile,
-`Dockerfile`) deploy: each deploy restarts the chat's pod and the conversations open on it.
 Store releases (npm, `.mcpb`, Cursor) are separate and keep their own `vX.Y.Z` tags.
 
 ### Fewer tokens per message
