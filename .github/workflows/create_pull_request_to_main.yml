@@ -1,43 +1,74 @@
+name: Open the staging to main pull request
+
+# The other repositories call convisoappsec/github-actions-templates for this. That
+# repository is private and this one is public, and a public repository cannot call a
+# private reusable workflow: the run fails as a workflow file issue before any job starts.
+# So the same job lives here, with the same token, title and body.
 on:
   push:
     branches:
       - staging
 
-env:
-  BASE_BRANCH: main
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pull-request-to-main
+  cancel-in-progress: false
 
 jobs:
   create-pull-request:
-    uses: convisoappsec/github-actions-templates/.github/workflows/create-pull-request-to-main.yml@main
-    with:
-      BASE_BRANCH: "main"
-      PR_BODY: |
-        ## Description
+    name: Create automatic pull request
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HEAD_BRANCH: staging
+      BASE_BRANCH: main
+    steps:
+      - name: Open the pull request unless one is open
+        run: |
+          open=$(gh pr list --base "$BASE_BRANCH" --head "$HEAD_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            echo "::notice::#$open already merges $HEAD_BRANCH into $BASE_BRANCH."
+            exit 0
+          fi
+          ahead=$(gh api "repos/$GH_REPO/compare/$BASE_BRANCH...$HEAD_BRANCH" --jq .ahead_by)
+          if [ "$ahead" = "0" ]; then
+            echo "::notice::$BASE_BRANCH already has every commit of $HEAD_BRANCH."
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/body.md" <<'BODY'
+          ## Description
 
-        This pull request merges changes from the `${{ github.ref_name }}` branch into the `main` branch.
+          This pull request merges changes from the `staging` branch into the `main` branch.
 
-        Merging it deploys the MCP to the chat's production sidecar (production.yml) when the
-        image changed. Store releases (npm, .mcpb, Cursor) still need their own vX.Y.Z tag.
+          Merging it deploys the MCP to the chat's production sidecar (production.yml) when the
+          image changed. Store releases (npm, .mcpb, Cursor) still need their own vX.Y.Z tag.
 
-        ## Cards Related
+          ## Cards Related
 
-        Below are the tasks related to this Pull Request with target to branch main/production.
+          Below are the tasks related to this Pull Request with target to branch main/production.
 
-        ### Changes 🛠️
+          ### Changes 🛠️
 
-        - Some description;
-          - [DEV-XXXX](clickup_link)
-          - #XXXX (pull request)
+          - Some description;
+            - [DEV-XXXX](clickup_link)
+            - #XXXX (pull request)
 
-        ### Improvements 🔥
+          ### Improvements 🔥
 
-        - Some description;
-          - [DEV-XXXX](clickup_link)
-          - #XXXX (pull request)
+          - Some description;
+            - [DEV-XXXX](clickup_link)
+            - #XXXX (pull request)
 
-        ### Bugs 🐞
+          ### Bugs 🐞
 
-        - Some description;
-          - [DEV-XXXX](clickup_link)
-          - #XXXX (pull request)
-    secrets: inherit
+          - Some description;
+            - [DEV-XXXX](clickup_link)
+            - #XXXX (pull request)
+          BODY
+          gh pr create --base "$BASE_BRANCH" --head "$HEAD_BRANCH" \
+            --title "[$(date -Iseconds)] Merging $HEAD_BRANCH into $BASE_BRANCH" \
+            --body-file "$RUNNER_TEMP/body.md"
