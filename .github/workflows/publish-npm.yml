@@ -1,0 +1,159 @@
+name: Publish NPM
+
+# Publishes the npm tarball attached to a published GitHub release, unchanged, to
+# @convisoappsec/mcp. It never rebuilds: it downloads the file and checks its checksum, its
+# build provenance (it must come from Create Release on main), name, version and contents.
+# Authenticates with npm trusted publishing (OIDC): there is no npm token in this repository.
+#
+# Versions like 1.2.3-rc.1 and releases marked as prerelease go to the "next" dist-tag;
+# others go to "latest", which never moves back. A version already on npm is skipped.
+# Starts as a dry run: it checks everything and runs npm publish --dry-run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, for example v0.15.0
+        type: string
+        required: true
+      dry_run:
+        description: Dry run - check everything and run npm publish --dry-run, publish nothing
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify the release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      dist_tag: ${{ steps.verify.outputs.dist_tag }}
+      already_published: ${{ steps.verify.outputs.already_published }}
+    steps:
+      - name: Publishing runs from main
+        if: ${{ !inputs.dry_run }}
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Publishing runs from main only (this run is on $REF). Dry runs work on any branch."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download and check the release tarball
+        id: verify
+        env:
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node/scripts/release/verify_release.sh "$TAG" "$RUNNER_TEMP/release"
+
+      - name: npm publish --dry-run
+        env:
+          TGZ: ${{ steps.verify.outputs.tgz }}
+          DIST_TAG: ${{ steps.verify.outputs.dist_tag }}
+        run: npm publish --dry-run --ignore-scripts --access public --tag "$DIST_TAG" "$TGZ"
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          DIST_TAG: ${{ steps.verify.outputs.dist_tag }}
+          ALREADY: ${{ steps.verify.outputs.already_published }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          {
+            if [ "$DRY_RUN" = "true" ]; then echo "## Dry run: @convisoappsec/mcp@$VERSION"; else echo "## @convisoappsec/mcp@$VERSION verified"; fi
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| dist-tag | \`$DIST_TAG\` |"
+            echo "| Already on npm | $ALREADY |"
+            echo
+            if [ "$ALREADY" = "true" ]; then
+              echo "This version is already on npm: nothing to publish."
+            elif [ "$DRY_RUN" = "true" ]; then
+              echo "Nothing was published."
+            else
+              echo "Next: the **publish** job waits for approval in the \`npm\` environment."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish to npm
+    needs: verify
+    if: ${{ !inputs.dry_run && needs.verify.outputs.already_published != 'true' }}
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # Trusted publishing needs npm 11.5.1 or later (bundled with Node 24.5.0 onwards).
+      - name: Check the npm version
+        run: |
+          npm_version="$(npm --version)"
+          echo "npm $npm_version"
+          echo 11.5.0 | node node/scripts/release/version.mjs check-newer "$npm_version" ||
+            { echo "::error::npm $npm_version is too old for trusted publishing (needs 11.5.1+)"; exit 1; }
+
+      # Downloads and checks again: what is published is what this job verified.
+      - name: Download and check the release tarball
+        id: verify
+        env:
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: "false"
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node/scripts/release/verify_release.sh "$TAG" "$RUNNER_TEMP/release"
+
+      - name: Publish
+        env:
+          TGZ: ${{ steps.verify.outputs.tgz }}
+          DIST_TAG: ${{ steps.verify.outputs.dist_tag }}
+          ALREADY: ${{ steps.verify.outputs.already_published }}
+        run: |
+          if [ "$ALREADY" = "true" ]; then
+            echo "::notice::Already on npm, nothing to publish."
+            exit 0
+          fi
+          npm publish --ignore-scripts --access public --provenance --tag "$DIST_TAG" "$TGZ"
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          DIST_TAG: ${{ steps.verify.outputs.dist_tag }}
+        run: |
+          {
+            echo "## Published @convisoappsec/mcp@$VERSION"
+            echo
+            echo "dist-tag \`$DIST_TAG\`: https://www.npmjs.com/package/@convisoappsec/mcp/v/$VERSION"
+          } >>"$GITHUB_STEP_SUMMARY"
