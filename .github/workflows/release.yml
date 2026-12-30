@@ -1,0 +1,201 @@
+name: Create Release
+
+# Builds the .mcpb bundle and the npm tarball from the version in node/package.json and
+# attaches them to a DRAFT GitHub release, with SHA256SUMS and build provenance. It
+# publishes nothing to npm: after the draft is reviewed and published, run Publish NPM.
+#
+# The version must already be bumped (node/package.json, node/package-lock.json,
+# node/manifest.json, .cursor-plugin/plugin.json, mcp.json) and be greater than every existing tag
+# and release, or the run fails. Starts as a dry run: it checks and builds everything,
+# keeps the files as a run artifact and creates nothing.
+#
+# Run the same dry run locally with node/scripts/release/dry_run.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run - check and build only, create no tag and no release
+        type: boolean
+        default: true
+      prerelease:
+        description: Mark the release as a prerelease (automatic for versions like 1.2.3-rc.1)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: create-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Check and build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.preflight.outputs.version }}
+      prerelease: ${{ steps.preflight.outputs.prerelease }}
+    steps:
+      - name: Releases come from main
+        if: ${{ !inputs.dry_run }}
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::A release is created from main only (this run is on $REF). Dry runs work on any branch."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      # In this job the token cannot see draft releases; the release job checks again
+      # with write access before it creates anything.
+      - name: Check the version
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PRERELEASE_INPUT: ${{ inputs.prerelease }}
+        run: node/scripts/release/preflight.sh
+
+      - name: Install dependencies
+        working-directory: node
+        run: npm ci --no-audit --no-fund
+
+      - name: Run tests
+        working-directory: node
+        run: npm test
+
+      - name: Build the .mcpb and the npm tarball
+        id: build
+        run: node/scripts/release/build.sh "$RUNNER_TEMP/dist"
+
+      - name: Keep the files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.preflight.outputs.version }}
+          PRERELEASE: ${{ steps.preflight.outputs.prerelease }}
+          VERSION_OK: ${{ steps.preflight.outputs.version_ok }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          {
+            if [ "$DRY_RUN" = "true" ]; then echo "## Dry run of v$VERSION"; else echo "## v$VERSION built"; fi
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Version newer than every release | $VERSION_OK |"
+            echo "| Prerelease | $PRERELEASE |"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/dist/SHA256SUMS"
+            echo '```'
+            echo
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "Nothing was created. The files are in the **release-files** artifact of this run."
+            else
+              echo "Next: the **release** job creates the draft release."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Fail when the version is not newer
+        if: ${{ steps.preflight.outputs.version_ok != 'true' }}
+        env:
+          VERSION: ${{ steps.preflight.outputs.version }}
+        run: |
+          echo "::error::v$VERSION is not newer than the latest release. Bump the version first."
+          exit 1
+
+  release:
+    name: Create the draft release
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Check the version again, drafts included
+        env:
+          DRY_RUN: "false"
+          PRERELEASE_INPUT: ${{ inputs.prerelease }}
+        run: |
+          node/scripts/release/preflight.sh
+          if [ "$(node node/scripts/release/version.mjs check-files .)" != "$VERSION" ]; then
+            echo "::error::The version changed between the build and the release jobs."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/dist
+
+      - name: Check the files
+        working-directory: ${{ runner.temp }}/dist
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          test -f "conviso-mcp-$VERSION.mcpb"
+          test -f "convisoappsec-mcp-$VERSION.tgz"
+
+      - name: Record the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dist/conviso-mcp-${{ needs.build.outputs.version }}.mcpb
+            ${{ runner.temp }}/dist/convisoappsec-mcp-${{ needs.build.outputs.version }}.tgz
+
+      - name: Create the draft release
+        working-directory: ${{ runner.temp }}/dist
+        run: |
+          prerelease_flag=()
+          if [ "$PRERELEASE" = "true" ]; then prerelease_flag=(--prerelease); fi
+          url="$(gh release create "v$VERSION" \
+            "conviso-mcp-$VERSION.mcpb" "convisoappsec-mcp-$VERSION.tgz" SHA256SUMS \
+            --draft "${prerelease_flag[@]}" \
+            --target "$GITHUB_SHA" \
+            --title "v$VERSION" \
+            --generate-notes)"
+          {
+            echo "## Draft release v$VERSION created"
+            echo
+            echo "$url"
+            echo
+            echo "1. Review the draft and edit the notes."
+            echo "2. Publish it (the tag v$VERSION is created at \`$GITHUB_SHA\`)."
+            echo "3. Run **Publish NPM** with tag \`v$VERSION\`."
+          } >>"$GITHUB_STEP_SUMMARY"
