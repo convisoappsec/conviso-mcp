@@ -5,7 +5,7 @@ name: Create Release
 # publishes nothing to npm: after the draft is reviewed and published, run Publish NPM.
 #
 # The version must already be bumped (node/package.json, node/package-lock.json,
-# node/manifest.json, .cursor-plugin/plugin.json) and be greater than every existing tag
+# node/manifest.json, .cursor-plugin/plugin.json, mcp.json) and be greater than every existing tag
 # and release, or the run fails. Starts as a dry run: it checks and builds everything,
 # keeps the files as a run artifact and creates nothing.
 #

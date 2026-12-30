@@ -15,15 +15,15 @@ out_dir="$(cd "$1" && pwd)"
 [[ -z "$(ls -A "$out_dir")" ]] || die "$out_dir must be empty"
 
 repo_root="$(git rev-parse --show-toplevel)"
-if [[ -n "$(git -C "$repo_root" status --porcelain -- node .cursor-plugin)" ]]; then
-  warn "node/ or .cursor-plugin/ has uncommitted changes; they are NOT in the build (HEAD only)"
+if [[ -n "$(git -C "$repo_root" status --porcelain -- node .cursor-plugin mcp.json)" ]]; then
+  warn "node/, .cursor-plugin/ or mcp.json has uncommitted changes; they are NOT in the build (HEAD only)"
 fi
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
 log "Exporting $(git -C "$repo_root" rev-parse --short HEAD) to a clean staging folder"
-git -C "$repo_root" archive --format=tar HEAD node .cursor-plugin | tar -x -C "$stage"
+git -C "$repo_root" archive --format=tar HEAD node .cursor-plugin mcp.json | tar -x -C "$stage"
 
 version="$(node "$VERSION_MJS" check-files "$stage")"
 log "Version $version"
@@ -35,9 +35,11 @@ npm ci --omit=dev --ignore-scripts --no-audit --no-fund >&2
 mcpb="conviso-mcp-$version.mcpb"
 tgz="convisoappsec-mcp-$version.tgz"
 
+# The mcpb CLI is fetched by npx without a lockfile: never let its dependencies run
+# install scripts.
 log "Validating the manifest and packing $mcpb"
-npx --yes "$MCPB_CLI" validate manifest.json >&2
-npx --yes "$MCPB_CLI" pack . "$out_dir/$mcpb" >&2
+NPM_CONFIG_IGNORE_SCRIPTS=true npx --yes "$MCPB_CLI" validate manifest.json >&2
+NPM_CONFIG_IGNORE_SCRIPTS=true npx --yes "$MCPB_CLI" pack . "$out_dir/$mcpb" >&2
 
 log "Packing $tgz"
 npm pack --ignore-scripts --pack-destination "$out_dir" >&2

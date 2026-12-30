@@ -51,7 +51,7 @@ elif [[ ! -f "$out_dir/SHA256SUMS" ]]; then
   die "release $tag has no SHA256SUMS attached: it was not made by the Create Release workflow"
 else
   log "Checking the checksum"
-  awk -v file="$tgz" '$2 == file && $1 ~ /^[0-9a-f]{64}$/' "$out_dir/SHA256SUMS" >"$out_dir/SHA256SUMS.tgz"
+  awk -v file="$tgz" 'NF == 2 && $2 == file && length($1) == 64 && $1 ~ /^[0-9a-f]+$/' "$out_dir/SHA256SUMS" >"$out_dir/SHA256SUMS.tgz"
   [[ -s "$out_dir/SHA256SUMS.tgz" ]] || die "SHA256SUMS has no line for $tgz"
   (cd "$out_dir" && sha256sum --check --strict SHA256SUMS.tgz >&2) || die "checksum mismatch for $tgz"
   rm -f "$out_dir/SHA256SUMS.tgz"

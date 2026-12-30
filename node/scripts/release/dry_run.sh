@@ -44,6 +44,9 @@ log "3/4 Build"
 GITHUB_OUTPUT="$outputs" "$RELEASE_SCRIPTS_DIR/build.sh" "$out_dir"
 mcpb="$(value mcpb)"
 tgz="$(value tgz)"
+build_version="$(value version)"
+[[ "$build_version" == "$version" ]] ||
+  die "the working tree declares $version but HEAD builds $build_version: commit the version bump first"
 
 log "4/4 npm (dry run)"
 GITHUB_OUTPUT="$outputs" npm_preflight "$version" "$prerelease"

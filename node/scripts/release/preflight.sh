@@ -24,12 +24,15 @@ if [[ "${PRERELEASE_INPUT:-false}" == "true" ]] || is_prerelease_version "$versi
 fi
 set_output prerelease "$prerelease"
 
-if collect_existing_versions "$repo_root" | node "$VERSION_MJS" check-newer "$version"; then
+# Outside the if, so that a failure to list tags or releases stops here with its own error
+# instead of being reported as an old version.
+existing="$(collect_existing_versions "$repo_root")"
+if printf '%s\n' "$existing" | node "$VERSION_MJS" check-newer "$version"; then
   set_output version_ok true
   log "v$version is newer than every existing tag and release"
 else
   set_output version_ok false
-  message="v$version is not newer than the latest release. Bump the version in node/package.json, node/package-lock.json, node/manifest.json and .cursor-plugin/plugin.json first."
+  message="v$version is not newer than the latest release. Bump the version in node/package.json, node/package-lock.json, node/manifest.json, .cursor-plugin/plugin.json and mcp.json first."
   [[ "$dry_run" == "true" ]] || die "$message"
   error "$message (dry run: continuing to show the rest)"
 fi

@@ -11,6 +11,7 @@ import {
   checkDeclaredVersions,
   findBlockingVersions,
   readDeclaredVersions,
+  mcpJsonVersion,
 } from '../scripts/release/version.mjs';
 
 const script = fileURLToPath(new URL('../scripts/release/version.mjs', import.meta.url));
@@ -68,6 +69,14 @@ test('checkDeclaredVersions requires every file to agree on a plain semver', () 
   assert.match(mismatch.errors[0], /a=0\.15\.0, b=0\.14\.1/);
   assert.equal(checkDeclaredVersions({ a: 'v0.15.0' }).errors.length, 1);
   assert.equal(checkDeclaredVersions({ a: undefined }).errors.length, 1);
+});
+
+test('mcpJsonVersion reads the version pinned in the Cursor server command', () => {
+  const mcp = (args) => ({ mcpServers: { conviso: { command: 'npx', args } } });
+  assert.equal(mcpJsonVersion(mcp(['-y', '@convisoappsec/mcp@0.15.0-rc.1'])), '0.15.0-rc.1');
+  assert.equal(mcpJsonVersion(mcp(['-y', '@convisoappsec/mcp'])), undefined);
+  assert.equal(mcpJsonVersion(mcp(['-y', '@other/mcp@1.0.0'])), undefined);
+  assert.equal(mcpJsonVersion({}), undefined);
 });
 
 test('the repository files currently declare one version', () => {

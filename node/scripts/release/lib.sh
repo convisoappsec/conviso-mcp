@@ -71,11 +71,30 @@ check_mcpb_contents() {
   done
 }
 
+# Prints the result of npm view, or nothing when npm answers E404 (no such package or
+# version). Any other failure (network, timeout, registry error) stops the script.
+npm_view_or_absent() {
+  local stdout stderr status
+  stderr="$(mktemp)"
+  status=0
+  stdout="$(npm view "$@" 2>"$stderr")" || status=$?
+  if [[ $status -eq 0 ]]; then
+    rm -f "$stderr"
+    printf '%s' "$stdout"
+  elif grep -q 'E404' "$stderr"; then
+    rm -f "$stderr"
+  else
+    cat "$stderr" >&2
+    rm -f "$stderr"
+    die "npm view $* failed (exit $status); not treating it as absent"
+  fi
+}
+
 # Decides the npm dist-tag and whether the version is already on npm. Sets the outputs
 # dist_tag and already_published. Fails when publishing as latest would move latest back.
 npm_preflight() {
   local version="$1" prerelease="$2" published latest dist_tag
-  published="$(npm view "$PACKAGE_NAME@$version" version 2>/dev/null || true)"
+  published="$(npm_view_or_absent "$PACKAGE_NAME@$version" version)"
   if [[ "$prerelease" == "true" ]] || is_prerelease_version "$version"; then
     dist_tag="next"
   else
@@ -86,7 +105,7 @@ npm_preflight() {
   else
     set_output already_published false
     if [[ "$dist_tag" == "latest" ]]; then
-      latest="$(npm view "$PACKAGE_NAME" dist-tags.latest 2>/dev/null || true)"
+      latest="$(npm_view_or_absent "$PACKAGE_NAME" dist-tags.latest)"
       if [[ -n "$latest" ]]; then
         printf '%s\n' "$latest" | node "$VERSION_MJS" check-newer "$version" ||
           die "npm latest is $latest; $version would move it back. Publish it as a prerelease instead."

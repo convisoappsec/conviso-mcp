@@ -61,6 +61,14 @@ export function isPrerelease(version) {
   return Boolean(parsed && parsed.pre.length);
 }
 
+// The version pinned by the Cursor plugin's server command: "@convisoappsec/mcp@<version>".
+export function mcpJsonVersion(mcpJson) {
+  const args = mcpJson?.mcpServers?.conviso?.args;
+  if (!Array.isArray(args)) return undefined;
+  const pinned = args.map((arg) => /^@convisoappsec\/mcp@(.+)$/.exec(String(arg))).find(Boolean);
+  return pinned ? pinned[1] : undefined;
+}
+
 // Every place that carries the release version. All of them must agree.
 export function readDeclaredVersions(repoRoot) {
   const readJson = (relative) => JSON.parse(readFileSync(path.join(repoRoot, relative), 'utf8'));
@@ -68,12 +76,14 @@ export function readDeclaredVersions(repoRoot) {
   const lock = readJson('node/package-lock.json');
   const manifest = readJson('node/manifest.json');
   const cursor = readJson('.cursor-plugin/plugin.json');
+  const mcp = readJson('mcp.json');
   return {
     'node/package.json': pkg.version,
     'node/package-lock.json (version)': lock.version,
     'node/package-lock.json (packages[""].version)': lock.packages?.['']?.version,
     'node/manifest.json': manifest.version,
     '.cursor-plugin/plugin.json': cursor.version,
+    'mcp.json (@convisoappsec/mcp@ pin)': mcpJsonVersion(mcp),
   };
 }
 
