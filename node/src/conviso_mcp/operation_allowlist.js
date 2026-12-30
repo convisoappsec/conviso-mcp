@@ -106,6 +106,7 @@ export const executeMutationNeedsPolicy = (name) => !WRITE_POLICY_EXEMPT.include
  *   addActivityAttachment       -> upload_attachment, activity         (uploads.js)
  */
 export const DEDICATED_MUTATIONS = [
+  'createNetworkAssets', // create_host validates literal IPs and disables network expansion.
   'createCustomDashboard',
   'updateCustomDashboard',
   'generateEntityFileUploadUrl',

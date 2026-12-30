@@ -18,6 +18,8 @@ The server exposes the following tools to the LLM:
 | **Management** | `get_projects` | List active security projects. |
 | **Management** | `get_project` | Get specific project in Conviso Platform by project ID, with its Platform link (`url`). |
 | **Assets** | `get_assets` | List assets mapped within the platform. |
+| **Assets** | `create_host` | Register literal IPs with `company_id` and `addresses` (comma, space or newline separated). Optional: `network_zone`, `business_impact`, `exploitability`, `data_classification`, `tags`. No CIDRs, ranges or network expansion. |
+| **Assets** | `get_host_operation` | Pass the returned `operation.id` as `operation_id` to check progress, counts and failure. Do not resubmit pending operations. |
 | **Assets** | `get_asset` | Get asset in Conviso Platform by asset ID, with its default branch when it is a repository. |
 | **Assets** | `get_branches` | Branches of a repository asset, with the pending vulnerabilities by severity on each. |
 | **Metrics** | `get_mttr_over_time` | Get Mean Time To Resolution (MTTR) metrics over time for a company. Returns resolution times by severity level, on the default branch of repository assets. |
